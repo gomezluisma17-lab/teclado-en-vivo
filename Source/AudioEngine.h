@@ -23,6 +23,9 @@ struct Slot
     // Solo capas
     std::atomic<bool> on { true };
     std::atomic<int> lo { 0 }, hi { 127 }, oct { 0 }, semi { 0 };
+    std::atomic<int> velLo { 1 }, velHi { 127 };   // rango de velocidad (para capas por intensidad)
+    std::atomic<bool> noSus { false };             // ignorar el pedal de sustain
+    std::atomic<int> midiCh { 0 };                 // canal MIDI de entrada: 0 = todos
     int noteMap[128];
 
     StripParams p; StripDSP dsp;
@@ -121,6 +124,14 @@ private:
     MidiBuffer incoming, filtered;
     StringArray loopPaths { "", "", "", "", "", "", "", "" };
     std::atomic<bool> panicFlag { false };
+
+    // Sensibilidad (curva de velocidad global): entrada mínima/máxima del teclado, curva y rango de salida
+    std::atomic<int> velInMin { 1 }, velInMax { 127 }, velOutMin { 1 }, velOutMax { 127 }, velFixed { 0 };
+    std::atomic<float> velGamma { 1.0f };
+    std::atomic<bool> susInvert { false }; // pedal de polaridad invertida
+    int shapeVelocity (int v) const;
+    void savePluginList();
+    void configureBuses (AudioPluginInstance& inst, bool isInstrument);
     std::set<int> uiHeld; // notas tocadas desde la pantalla (hilo de mensajes)
 
     // Drone

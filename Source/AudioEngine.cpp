@@ -63,7 +63,7 @@ void AudioEngine::initialise (ApplicationProperties& p)
     const var st = JSON::parse (settings->getValue ("engine"));
     if (auto* o = st.getDynamicObject())
     {
-        for (auto k : { "tr", "bpm", "beats", "quant", "clickVol", "clickOn", "clickOut", "loopsVol" })
+        for (auto k : { "tr", "bpm", "beats", "quant", "clickVol", "clickOn", "clickOut", "loopsVol", "velInMin", "velInMax", "velOutMin", "velOutMax", "velFixed", "velGamma", "susInvert" })
             if (o->hasProperty (k)) setParam (k, o->getProperty (k));
         master.p.fromVar (o->getProperty ("master"));
         if (auto* arr = o->getProperty ("slots").getArray())
@@ -71,7 +71,7 @@ void AudioEngine::initialise (ApplicationProperties& p)
             {
                 auto* s = find (sv["id"].toString()); if (s == nullptr) continue;
                 s->p.fromVar (sv["strip"]);
-                for (auto k : { "on", "lo", "hi", "oct", "semi", "outPair", "room", "dlyDiv", "dlyFb" })
+                for (auto k : { "on", "lo", "hi", "oct", "semi", "outPair", "room", "dlyDiv", "dlyFb", "velLo", "velHi", "noSus", "midiCh" })
                     if (sv.hasProperty (k)) setParam (s->id + "." + k, sv[k]);
                 const String src = sv["src"].toString();
                 if (src == "plugin" && sv["pluginId"].toString().isNotEmpty())
@@ -104,6 +104,9 @@ void AudioEngine::saveState()
     o->setProperty ("tr", transpose.load()); o->setProperty ("bpm", bpm.load()); o->setProperty ("beats", beatsPerBar.load());
     o->setProperty ("quant", quant.load()); o->setProperty ("clickVol", clickVol.load()); o->setProperty ("clickOn", clickOn.load());
     o->setProperty ("clickOut", clickOutPair.load()); o->setProperty ("loopsVol", loopsStrip.vol.load());
+    o->setProperty ("velInMin", velInMin.load()); o->setProperty ("velInMax", velInMax.load()); o->setProperty ("velOutMin", velOutMin.load());
+    o->setProperty ("velOutMax", velOutMax.load()); o->setProperty ("velFixed", velFixed.load()); o->setProperty ("velGamma", velGamma.load());
+    o->setProperty ("susInvert", susInvert.load());
     o->setProperty ("master", master.p.toVar());
     Array<var> arr;
     for (auto* s : slots)
@@ -120,6 +123,7 @@ void AudioEngine::saveState()
         so->setProperty ("inL", s->inL.load()); so->setProperty ("inR", s->inR.load()); so->setProperty ("outPair", s->outPair.load());
         so->setProperty ("on", s->on.load()); so->setProperty ("lo", s->lo.load()); so->setProperty ("hi", s->hi.load());
         so->setProperty ("oct", s->oct.load()); so->setProperty ("semi", s->semi.load());
+        so->setProperty ("velLo", s->velLo.load()); so->setProperty ("velHi", s->velHi.load()); so->setProperty ("noSus", s->noSus.load()); so->setProperty ("midiCh", s->midiCh.load());
         so->setProperty ("room", s->roomSize.load()); so->setProperty ("dlyDiv", s->delay.division.load()); so->setProperty ("dlyFb", s->delay.feedback.load());
         so->setProperty ("strip", s->p.toVar());
         arr.add (var (so));
@@ -138,7 +142,46 @@ void AudioEngine::saveState()
     props->saveIfNeeded();
 }
 
-void AudioEngine::changeListenerCallback (ChangeBroadcaster*) { saveState(); }
+void AudioEngine::changeListenerCallback (ChangeBroadcaster* source)
+{
+    // Guardado liviano: no pide el estado completo de Kontakt/Nexus cada vez que cambia la lista o el dispositivo
+    if (props == nullptr) return;
+    if (source == &deviceManager) { if (auto xml = deviceManager.createStateXml()) props->getUserSettings()->setValue ("audioDevice", xml.get()); props->saveIfNeeded(); }
+    else savePluginList();
+}
+
+void AudioEngine::savePluginList()
+{
+    if (props == nullptr) return;
+    if (auto xml = knownPlugins.createXml()) props->getUserSettings()->setValue ("pluginList", xml.get());
+    props->saveIfNeeded();
+}
+
+int AudioEngine::shapeVelocity (int v) const
+{
+    if (const int fixed = velFixed.load(); fixed > 0) return jlimit (1, 127, fixed);
+    const int inMin = velInMin.load(), inMax = jmax (inMin + 1, velInMax.load());
+    float x = jlimit (0.0f, 1.0f, (float) (v - inMin) / (float) (inMax - inMin));
+    x = std::pow (x, jlimit (0.25f, 4.0f, velGamma.load()));
+    const int outMin = velOutMin.load(), outMax = jmax (outMin, velOutMax.load());
+    return jlimit (1, 127, (int) std::lround (outMin + x * (float) (outMax - outMin)));
+}
+
+void AudioEngine::configureBuses (AudioPluginInstance& inst, bool isInstrument)
+{
+    // Solo la salida principal en estéreo (Kontakt trae 16 salidas: procesarlas todas gasta CPU sin necesidad)
+    auto layout = inst.getBusesLayout();
+    for (int i = 0; i < layout.outputBuses.size(); ++i)
+        layout.outputBuses.getReference (i) = i == 0 ? AudioChannelSet::stereo() : AudioChannelSet::disabled();
+    for (int i = 0; i < layout.inputBuses.size(); ++i)
+        layout.inputBuses.getReference (i) = (i == 0 && ! isInstrument) ? AudioChannelSet::stereo() : (isInstrument ? AudioChannelSet::disabled() : layout.inputBuses[i]);
+    if (! inst.setBusesLayout (layout))
+    {
+        // Si el plugin no acepta ese formato, al menos asegura la salida principal
+        if (auto* out = inst.getBus (false, 0)) out->enable (true);
+        if (! isInstrument) if (auto* in = inst.getBus (true, 0)) in->enable (true);
+    }
+}
 
 void AudioEngine::enableAllMidiInputs()
 {
@@ -207,17 +250,22 @@ void AudioEngine::buildLayerMidi (Slot& s, const MidiBuffer& src)
     s.midi.clear();
     const int tr = transpose.load(), off = tr + s.oct.load() * 12 + s.semi.load();
     const bool on = s.on.load(); const int lo = s.lo.load(), hi = s.hi.load();
+    const int vLo = s.velLo.load(), vHi = s.velHi.load(), ch = s.midiCh.load();
+    const bool noSus = s.noSus.load();
     for (const auto meta : src)
     {
         auto m = meta.getMessage(); const int pos = meta.samplePosition;
+        if (ch > 0 && m.getChannel() != ch && ! m.isNoteOff()) continue;
         if (m.isNoteOn())
         {
             const int nIn = m.getNoteNumber();
             if (! on || nIn < lo || nIn > hi) continue;
+            const int vel = shapeVelocity (m.getVelocity());
+            if (vel < vLo || vel > vHi) continue;
             const int nOut = nIn + off; if (nOut < 0 || nOut > 127) continue;
             if (s.noteMap[nIn] >= 0) s.midi.addEvent (MidiMessage::noteOff (1, s.noteMap[nIn]), pos);
             s.noteMap[nIn] = nOut;
-            s.midi.addEvent (MidiMessage::noteOn (1, nOut, m.getVelocity()), pos);
+            s.midi.addEvent (MidiMessage::noteOn (1, nOut, (uint8) vel), pos);
         }
         else if (m.isNoteOff())
         {
@@ -226,6 +274,9 @@ void AudioEngine::buildLayerMidi (Slot& s, const MidiBuffer& src)
         }
         else if (m.isController() || m.isPitchWheel() || m.isChannelPressure() || m.isAftertouch())
         {
+            if (noSus && m.isController() && (m.getControllerNumber() == 64 || m.getControllerNumber() == 66)) continue;
+            if (m.isController() && m.getControllerNumber() == 64 && susInvert.load())
+                m = MidiMessage::controllerEvent (m.getChannel(), 64, 127 - m.getControllerValue());
             m.setChannel (1); s.midi.addEvent (m, pos);
         }
     }
@@ -353,7 +404,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
                 {
                     for (auto nn : droneSounding) if (! droneTarget.contains (nn)) s->midi.addEvent (MidiMessage::noteOff (1, nn), 0);
                     for (auto nn : droneTarget) if (! droneSounding.contains (nn)) s->midi.addEvent (MidiMessage::noteOn (1, nn, (uint8) 90), 0);
-                    droneSounding = droneTarget; droneDirty = false;
+                    droneSounding.clearQuick(); droneSounding.addArray (droneTarget); droneDirty = false;
                 }
             }
             if (doPanic)
@@ -472,6 +523,13 @@ bool AudioEngine::setParam (const String& path, const var& v)
     if (path == "clickOut") { clickOutPair = (int) v; return true; }
     if (path == "loopsVol") { loopsStrip.vol = (float) (double) v; return true; }
     if (path == "loopsMute"){ loopsStrip.mute = (bool) v; return true; }
+    if (path == "velInMin")  { velInMin = jlimit (1, 126, (int) v); return true; }
+    if (path == "velInMax")  { velInMax = jlimit (2, 127, (int) v); return true; }
+    if (path == "velOutMin") { velOutMin = jlimit (1, 127, (int) v); return true; }
+    if (path == "velOutMax") { velOutMax = jlimit (1, 127, (int) v); return true; }
+    if (path == "velFixed")  { velFixed = jlimit (0, 127, (int) v); return true; }
+    if (path == "velGamma")  { velGamma = jlimit (0.25f, 4.0f, (float) (double) v); return true; }
+    if (path == "susInvert") { susInvert = (bool) v; return true; }
     if (path.startsWith ("loop"))
     {
         const int i = path.fromFirstOccurrenceOf ("loop", false, false).upToFirstOccurrenceOf (".", false, false).getIntValue();
@@ -493,6 +551,10 @@ bool AudioEngine::setParam (const String& path, const var& v)
     if (f == "oct")     { s->oct = jlimit (-4, 4, (int) v); return true; }
     if (f == "semi")    { s->semi = jlimit (-24, 24, (int) v); return true; }
     if (f == "outPair") { s->outPair = (int) v; return true; }
+    if (f == "velLo")   { s->velLo = jlimit (1, 127, (int) v); return true; }
+    if (f == "velHi")   { s->velHi = jlimit (1, 127, (int) v); return true; }
+    if (f == "noSus")   { s->noSus = (bool) v; return true; }
+    if (f == "midiCh")  { s->midiCh = jlimit (0, 16, (int) v); return true; }
     if (f == "inL")     { s->inL = (int) v; return true; }
     if (f == "inR")     { s->inR = (int) v; return true; }
     if (f == "room")    { s->roomSize = (float) (double) v; return true; }
@@ -508,6 +570,9 @@ var AudioEngine::getState()
     o->setProperty ("quant", quant.load()); o->setProperty ("metro", running.load()); o->setProperty ("clickVol", clickVol.load());
     o->setProperty ("clickOn", clickOn.load()); o->setProperty ("clickOut", clickOutPair.load()); o->setProperty ("loopsVol", loopsStrip.vol.load());
     o->setProperty ("loopsMute", loopsStrip.mute.load());
+    o->setProperty ("velInMin", velInMin.load()); o->setProperty ("velInMax", velInMax.load()); o->setProperty ("velOutMin", velOutMin.load());
+    o->setProperty ("velOutMax", velOutMax.load()); o->setProperty ("velFixed", velFixed.load()); o->setProperty ("velGamma", velGamma.load());
+    o->setProperty ("susInvert", susInvert.load());
     auto slotVar = [] (Slot& s)
     {
         auto* so = new DynamicObject();
@@ -518,6 +583,7 @@ var AudioEngine::getState()
         so->setProperty ("inL", s.inL.load()); so->setProperty ("inR", s.inR.load()); so->setProperty ("outPair", s.outPair.load());
         so->setProperty ("on", s.on.load()); so->setProperty ("lo", s.lo.load()); so->setProperty ("hi", s.hi.load());
         so->setProperty ("oct", s.oct.load()); so->setProperty ("semi", s.semi.load());
+        so->setProperty ("velLo", s.velLo.load()); so->setProperty ("velHi", s.velHi.load()); so->setProperty ("noSus", s.noSus.load()); so->setProperty ("midiCh", s.midiCh.load());
         so->setProperty ("room", s.roomSize.load()); so->setProperty ("dlyDiv", s.delay.division.load()); so->setProperty ("dlyFb", s.delay.feedback.load());
         so->setProperty ("strip", s.p.toVar());
         return var (so);
@@ -579,7 +645,7 @@ String AudioEngine::loadPlugin (const String& slotId, const String& identifier, 
     auto inst = formatManager.createPluginInstance (*desc, sampleRate, blockSize, err);
     if (inst == nullptr) return err.isNotEmpty() ? err : "No se pudo cargar el plugin";
     if (state != nullptr && state->getSize() > 0) inst->setStateInformation (state->getData(), (int) state->getSize());
-    inst->enableAllBuses();
+    configureBuses (*inst, desc->isInstrument);
     inst->setRateAndBufferSizeDetails (sampleRate, blockSize);
     inst->prepareToPlay (sampleRate, blockSize);
     const int ch = jmax (2, inst->getTotalNumInputChannels(), inst->getTotalNumOutputChannels());
