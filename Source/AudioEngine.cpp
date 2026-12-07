@@ -334,6 +334,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     const SpinLock::ScopedTryLockType tl (lock);
     if (! tl.isLocked() || blockSize <= 0) return;
 
+    // JUCE añade al buffer sin vaciarlo: hay que limpiarlo en cada bloque o las notas se repiten sin fin
+    incoming.clear();
     collector.removeNextBlockOfMessages (incoming, numSamples);
 
     for (int done = 0; done < numSamples; )
