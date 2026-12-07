@@ -1,0 +1,96 @@
+name: Compilar para Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      VERSION: "2.0.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versión desde la etiqueta
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: echo "VERSION=$('${{ github.ref_name }}'.TrimStart('v'))" >> $env:GITHUB_ENV
+
+      - name: WebView2 SDK (enlace estático)
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 -Version 1.0.1901.177 -OutputDirectory "$env:RUNNER_TEMP\nuget"
+          Get-ChildItem "$env:RUNNER_TEMP\nuget"
+
+      - name: ASIO SDK (Steinberg)
+        shell: pwsh
+        run: |
+          $dest = "$env:RUNNER_TEMP\asio"
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          try {
+            Invoke-WebRequest -Uri "https://www.steinberg.net/asiosdk" -OutFile "$dest\asiosdk.zip" -UseBasicParsing
+            Expand-Archive "$dest\asiosdk.zip" -DestinationPath $dest -Force
+          } catch {
+            Write-Host "Descarga oficial falló: $_ — probando el espejo GPLv3 en codeberg"
+            git clone --depth 1 https://codeberg.org/rubiefawn/asiosdk.git "$dest\mirror"
+          }
+          $h = Get-ChildItem $dest -Recurse -Filter iasiodrv.h | Select-Object -First 1
+          if (-not $h) { throw "No se encontró iasiodrv.h en el ASIO SDK" }
+          $root = Split-Path (Split-Path $h.FullName -Parent) -Parent
+          Write-Host "ASIO SDK en $root"
+          echo "ASIO_DIR=$root" >> $env:GITHUB_ENV
+
+      - name: Configurar (CMake)
+        shell: pwsh
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DASIO_SDK_DIR="$env:ASIO_DIR" -DJUCE_WEBVIEW2_PACKAGE_LOCATION="$env:RUNNER_TEMP\nuget"
+
+      - name: Compilar
+        shell: pwsh
+        run: cmake --build build --config Release --parallel
+
+      - name: Prueba de arranque (selftest)
+        id: selftest
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build -Recurse -Filter "Teclado en Vivo.exe" | Where-Object { $_.FullName -match "Release" } | Select-Object -First 1
+          $out = Join-Path $env:TEMP "tev-selftest.txt"
+          Remove-Item $out -ErrorAction SilentlyContinue
+          Start-Process -FilePath $exe.FullName -ArgumentList "--selftest"
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $out); $i++) { Start-Sleep -Seconds 1 }
+          Get-Process "Teclado en Vivo" -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not (Test-Path $out)) { throw "La app no escribió el resultado de la prueba" }
+          $r = Get-Content $out -Raw
+          Write-Host "Resultado: $r"
+          echo "### Prueba de arranque`n$r" >> $env:GITHUB_STEP_SUMMARY
+          if (-not $r.StartsWith("OK")) { throw "La prueba de arranque falló" }
+
+      - name: Instalador (NSIS)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress; $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
+          & $nsis "/DVERSION=$env:VERSION" installer\installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw "NSIS falló" }
+          Compress-Archive -Path "build\TecladoEnVivo_artefacts\Release\*" -DestinationPath "out\Teclado-en-Vivo-$env:VERSION-portable.zip"
+          Get-ChildItem out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Teclado-en-Vivo-${{ env.VERSION }}-windows
+          path: out/*
+
+      - name: Publicar versión (solo con etiqueta v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" out/* --title "Teclado en Vivo ${{ env.VERSION }}" --notes "Instalador para Windows (64 bits). Ver README para las novedades."

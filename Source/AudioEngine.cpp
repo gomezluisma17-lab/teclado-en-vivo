@@ -1,0 +1,713 @@
+#include "AudioEngine.h"
+
+namespace tev
+{
+static const char* kSlotIds[] = { "l0", "l1", "l2", "l3", "l4", "l5", "drone", "fxA", "fxB" };
+
+AudioEngine::AudioEngine()
+{
+    formatManager.addDefaultFormats();
+    for (auto* id : kSlotIds)
+    {
+        auto* s = slots.add (new Slot());
+        s->id = id;
+        s->kind = String (id) == "drone" ? Slot::Kind::drone : String (id).startsWith ("fx") ? Slot::Kind::fx : Slot::Kind::layer;
+        std::fill (std::begin (s->noteMap), std::end (s->noteMap), -1);
+        s->midi.ensureSize (8192);
+        if (s->kind == Slot::Kind::layer) { s->p.sendA = 0.2f; s->on = (s->id == "l0"); }
+        if (s->kind == Slot::Kind::drone) { s->p.sendA = 0.5f; s->p.vol = 0.7f; }
+        if (s->kind == Slot::Kind::fx)    { s->p.vol = 0.6f; s->p.eqOn = true; s->p.hpf = 150.0f; }
+    }
+    master.id = "master";
+    master.p.limOn = true; master.p.limCeil = -0.3f;
+    for (int i = 0; i < 8; ++i) loops.add (new LoopPlayer());
+    loopsStrip.vol = 0.8f;
+    droneTarget.ensureStorageAllocated (32); droneSounding.ensureStorageAllocated (32);
+}
+
+AudioEngine::~AudioEngine()
+{
+    deviceManager.removeAudioCallback (this);
+    for (auto& d : MidiInput::getAvailableDevices()) deviceManager.removeMidiInputDeviceCallback (d.identifier, this);
+    deviceManager.removeChangeListener (this);
+    knownPlugins.removeChangeListener (this);
+    const SpinLock::ScopedLockType sl (lock);
+    for (auto* s : slots) s->plugin.reset();
+}
+
+Slot* AudioEngine::find (const String& id)
+{
+    if (id == "master") return &master;
+    for (auto* s : slots) if (s->id == id) return s;
+    return nullptr;
+}
+
+//==============================================================================
+void AudioEngine::initialise (ApplicationProperties& p)
+{
+    props = &p;
+    auto* settings = p.getUserSettings();
+    std::unique_ptr<XmlElement> devXml (settings->getXmlValue ("audioDevice"));
+    const String err = deviceManager.initialise (16, 16, devXml.get(), true);
+    if (err.isNotEmpty()) { DBG ("Audio: " << err); }
+
+    if (auto xml = settings->getXmlValue ("pluginList")) knownPlugins.recreateFromXml (*xml);
+    knownPlugins.addChangeListener (this);
+    deviceManager.addChangeListener (this);
+
+    enableAllMidiInputs();
+    midiDevConn = std::make_unique<MidiDeviceListConnection> (MidiDeviceListConnection::make ([this] { enableAllMidiInputs(); }));
+    deviceManager.addAudioCallback (this);
+
+    // Restaurar el estado del motor (plugins, entradas, canales)
+    const var st = JSON::parse (settings->getValue ("engine"));
+    if (auto* o = st.getDynamicObject())
+    {
+        for (auto k : { "tr", "bpm", "beats", "quant", "clickVol", "clickOn", "clickOut", "loopsVol" })
+            if (o->hasProperty (k)) setParam (k, o->getProperty (k));
+        master.p.fromVar (o->getProperty ("master"));
+        if (auto* arr = o->getProperty ("slots").getArray())
+            for (auto& sv : *arr)
+            {
+                auto* s = find (sv["id"].toString()); if (s == nullptr) continue;
+                s->p.fromVar (sv["strip"]);
+                for (auto k : { "on", "lo", "hi", "oct", "semi", "outPair", "room", "dlyDiv", "dlyFb" })
+                    if (sv.hasProperty (k)) setParam (s->id + "." + k, sv[k]);
+                const String src = sv["src"].toString();
+                if (src == "plugin" && sv["pluginId"].toString().isNotEmpty())
+                {
+                    MemoryBlock mb; mb.fromBase64Encoding (sv["state"].toString());
+                    const String e = loadPlugin (s->id, sv["pluginId"].toString(), mb.getSize() > 0 ? &mb : nullptr);
+                    if (e.isNotEmpty()) { DBG ("No se pudo restaurar " << s->id << ": " << e); }
+                }
+                else if (src == "input") setInputSource (s->id, (int) sv["inL"], (int) sv["inR"]);
+            }
+        if (auto* arr = o->getProperty ("loops").getArray())
+            for (int i = 0; i < jmin (8, arr->size()); ++i)
+            {
+                auto& lv = arr->getReference (i);
+                loops[i]->loop = (bool) lv["loop"]; loops[i]->vol = (float) (double) lv["vol"];
+                const File f (lv["path"].toString());
+                if (lv["path"].toString().isNotEmpty() && f.existsAsFile()) loadLoop (i, f);
+            }
+    }
+}
+
+void AudioEngine::saveState()
+{
+    if (props == nullptr) return;
+    auto* settings = props->getUserSettings();
+    if (auto xml = deviceManager.createStateXml()) settings->setValue ("audioDevice", xml.get());
+    if (auto xml = knownPlugins.createXml()) settings->setValue ("pluginList", xml.get());
+
+    auto* o = new DynamicObject();
+    o->setProperty ("tr", transpose.load()); o->setProperty ("bpm", bpm.load()); o->setProperty ("beats", beatsPerBar.load());
+    o->setProperty ("quant", quant.load()); o->setProperty ("clickVol", clickVol.load()); o->setProperty ("clickOn", clickOn.load());
+    o->setProperty ("clickOut", clickOutPair.load()); o->setProperty ("loopsVol", loopsStrip.vol.load());
+    o->setProperty ("master", master.p.toVar());
+    Array<var> arr;
+    for (auto* s : slots)
+    {
+        auto* so = new DynamicObject();
+        so->setProperty ("id", s->id);
+        so->setProperty ("src", s->src == Slot::Src::plugin ? "plugin" : s->src == Slot::Src::input ? "input" : "none");
+        so->setProperty ("pluginId", s->pluginId);
+        if (s->plugin != nullptr)
+        {
+            MemoryBlock mb; s->plugin->getStateInformation (mb);
+            so->setProperty ("state", mb.toBase64Encoding());
+        }
+        so->setProperty ("inL", s->inL.load()); so->setProperty ("inR", s->inR.load()); so->setProperty ("outPair", s->outPair.load());
+        so->setProperty ("on", s->on.load()); so->setProperty ("lo", s->lo.load()); so->setProperty ("hi", s->hi.load());
+        so->setProperty ("oct", s->oct.load()); so->setProperty ("semi", s->semi.load());
+        so->setProperty ("room", s->roomSize.load()); so->setProperty ("dlyDiv", s->delay.division.load()); so->setProperty ("dlyFb", s->delay.feedback.load());
+        so->setProperty ("strip", s->p.toVar());
+        arr.add (var (so));
+    }
+    o->setProperty ("slots", arr);
+    Array<var> la;
+    for (auto* L : loops)
+    {
+        auto* lo = new DynamicObject();
+        lo->setProperty ("path", L->data.getNumSamples() > 0 ? loopPaths[loops.indexOf (L)] : String());
+        lo->setProperty ("loop", L->loop.load()); lo->setProperty ("vol", L->vol.load());
+        la.add (var (lo));
+    }
+    o->setProperty ("loops", la);
+    settings->setValue ("engine", JSON::toString (var (o), true));
+    props->saveIfNeeded();
+}
+
+void AudioEngine::changeListenerCallback (ChangeBroadcaster*) { saveState(); }
+
+void AudioEngine::enableAllMidiInputs()
+{
+    for (auto& d : MidiInput::getAvailableDevices())
+    {
+        if (! deviceManager.isMidiInputDeviceEnabled (d.identifier)) deviceManager.setMidiInputDeviceEnabled (d.identifier, true);
+        deviceManager.removeMidiInputDeviceCallback (d.identifier, this);
+        deviceManager.addMidiInputDeviceCallback (d.identifier, this);
+    }
+}
+
+//==============================================================================
+void AudioEngine::prepareSlot (Slot& s)
+{
+    s.dsp.prepare (sampleRate, blockSize);
+    if (s.plugin != nullptr)
+    {
+        s.plugin->setRateAndBufferSizeDetails (sampleRate, blockSize);
+        s.plugin->prepareToPlay (sampleRate, blockSize);
+        s.pluginChannels = jmax (2, s.plugin->getTotalNumInputChannels(), s.plugin->getTotalNumOutputChannels());
+    }
+    s.work.setSize (jmax (2, s.pluginChannels), blockSize, false, true, true);
+    s.reverb.prepare ({ sampleRate, (uint32) blockSize, 2 }); s.reverb.reset();
+    s.delay.prepare (sampleRate);
+}
+
+void AudioEngine::audioDeviceAboutToStart (AudioIODevice* d)
+{
+    const SpinLock::ScopedLockType sl (lock);
+    sampleRate = d->getCurrentSampleRate();
+    blockSize = jmax (32, d->getCurrentBufferSizeSamples());
+    collector.reset (sampleRate);
+    for (auto* b : { &masterBuf, &sendABuf, &sendBBuf, &loopsBuf, &clickBuf }) b->setSize (2, blockSize, false, true, true);
+    filtered.ensureSize (8192);
+    for (auto* s : slots) prepareSlot (*s);
+    master.dsp.prepare (sampleRate, blockSize);
+    loopsDsp.prepare (sampleRate, blockSize);
+}
+
+void AudioEngine::audioDeviceStopped()
+{
+    const SpinLock::ScopedLockType sl (lock);
+    for (auto* s : slots) if (s->plugin != nullptr) s->plugin->releaseResources();
+}
+
+void AudioEngine::handleIncomingMidiMessage (MidiInput*, const MidiMessage& m)
+{
+    if (m.isActiveSense() || m.isMidiClock() || m.isSysEx()) return;
+    collector.addMessageToQueue (m);
+    const auto* d = m.getRawData();
+    const uint32 packed = (uint32) d[0] | ((uint32) (m.getRawDataSize() > 1 ? d[1] : 0) << 8) | ((uint32) (m.getRawDataSize() > 2 ? d[2] : 0) << 16);
+    const SpinLock::ScopedLockType sl (uiFifoLock);
+    if (uiFifo.getFreeSpace() > 0) { const auto w = uiFifo.write (1); if (w.blockSize1 > 0) uiBuf[(size_t) w.startIndex1] = packed; }
+}
+
+void AudioEngine::popMidiForUi (Array<var>& out)
+{
+    const auto r = uiFifo.read (uiFifo.getNumReady());
+    auto add = [&] (int start, int size) { for (int i = 0; i < size; ++i) { const uint32 v = uiBuf[(size_t) (start + i)]; out.add (Array<var> { (int) (v & 0xff), (int) ((v >> 8) & 0xff), (int) ((v >> 16) & 0xff) }); } };
+    add (r.startIndex1, r.blockSize1); add (r.startIndex2, r.blockSize2);
+}
+
+//==============================================================================
+void AudioEngine::buildLayerMidi (Slot& s, const MidiBuffer& src)
+{
+    s.midi.clear();
+    const int tr = transpose.load(), off = tr + s.oct.load() * 12 + s.semi.load();
+    const bool on = s.on.load(); const int lo = s.lo.load(), hi = s.hi.load();
+    for (const auto meta : src)
+    {
+        auto m = meta.getMessage(); const int pos = meta.samplePosition;
+        if (m.isNoteOn())
+        {
+            const int nIn = m.getNoteNumber();
+            if (! on || nIn < lo || nIn > hi) continue;
+            const int nOut = nIn + off; if (nOut < 0 || nOut > 127) continue;
+            if (s.noteMap[nIn] >= 0) s.midi.addEvent (MidiMessage::noteOff (1, s.noteMap[nIn]), pos);
+            s.noteMap[nIn] = nOut;
+            s.midi.addEvent (MidiMessage::noteOn (1, nOut, m.getVelocity()), pos);
+        }
+        else if (m.isNoteOff())
+        {
+            const int nIn = m.getNoteNumber();
+            if (s.noteMap[nIn] >= 0) { s.midi.addEvent (MidiMessage::noteOff (1, s.noteMap[nIn], m.getVelocity()), pos); s.noteMap[nIn] = -1; }
+        }
+        else if (m.isController() || m.isPitchWheel() || m.isChannelPressure() || m.isAftertouch())
+        {
+            m.setChannel (1); s.midi.addEvent (m, pos);
+        }
+    }
+}
+
+void AudioEngine::renderSlot (Slot& s, const float* const* in, int numIn, int n)
+{
+    auto& w = s.work;
+    if (s.kind != Slot::Kind::fx) for (int c = 0; c < w.getNumChannels(); ++c) w.clear (c, 0, n);
+    else for (int c = 2; c < w.getNumChannels(); ++c) w.clear (c, 0, n);
+
+    if (s.src == Slot::Src::plugin && s.plugin != nullptr)
+    {
+        AudioBuffer<float> view (w.getArrayOfWritePointers(), jmin (w.getNumChannels(), s.pluginChannels), n);
+        s.plugin->processBlock (view, s.midi);
+        if (s.plugin->getTotalNumOutputChannels() == 1) w.copyFrom (1, 0, w, 0, 0, n);
+    }
+    else if (s.src == Slot::Src::input && s.kind != Slot::Kind::fx)
+    {
+        const int l = s.inL.load(), r = s.inR.load();
+        if (l >= 0 && l < numIn && in[l] != nullptr) w.copyFrom (0, 0, in[l], n);
+        if (r >= 0 && r < numIn && in[r] != nullptr) w.copyFrom (1, 0, in[r], n);
+        else if (l >= 0 && l < numIn && in[l] != nullptr) w.copyFrom (1, 0, in[l], n);
+    }
+    else if (s.kind == Slot::Kind::fx)
+    {
+        if (s.id == "fxA")
+        {
+            dsp::Reverb::Parameters rp; rp.roomSize = jlimit (0.0f, 1.0f, s.roomSize.load()); rp.damping = 0.45f; rp.wetLevel = 1.0f; rp.dryLevel = 0.0f; rp.width = 1.0f;
+            s.reverb.setParameters (rp);
+            dsp::AudioBlock<float> blk (w.getArrayOfWritePointers(), 2, (size_t) n);
+            s.reverb.process (dsp::ProcessContextReplacing<float> (blk));
+        }
+        else s.delay.process (w, n, bpm.load());
+    }
+}
+
+void AudioEngine::peak (Slot& s, int n)
+{
+    const float l = s.work.getMagnitude (0, 0, n), r = s.work.getMagnitude (1, 0, n);
+    if (l > s.peakL.load()) s.peakL = l;
+    if (r > s.peakR.load()) s.peakR = r;
+}
+
+void AudioEngine::mixInto (AudioBuffer<float>& dst, const AudioBuffer<float>& src, int n, float g)
+{
+    dst.addFrom (0, 0, src, 0, 0, n, g); dst.addFrom (1, 0, src, 1, 0, n, g);
+}
+
+void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const* out, int numOut,
+                                                    int numSamples, const AudioIODeviceCallbackContext&)
+{
+    ScopedNoDenormals nd;
+    for (int c = 0; c < numOut; ++c) if (out[c] != nullptr) FloatVectorOperations::clear (out[c], numSamples);
+    const SpinLock::ScopedTryLockType tl (lock);
+    if (! tl.isLocked() || blockSize <= 0) return;
+
+    collector.removeNextBlockOfMessages (incoming, numSamples);
+
+    for (int done = 0; done < numSamples; )
+    {
+        const int n = jmin (blockSize, numSamples - done);
+
+        // MIDI de este tramo, sin los controles asignados a la interfaz
+        filtered.clear();
+        {
+            const SpinLock::ScopedTryLockType ml (mapLock);
+            for (const auto meta : incoming)
+            {
+                if (meta.samplePosition < done || meta.samplePosition >= done + n) continue;
+                const auto m = meta.getMessage();
+                if (ml.isLocked() && ! mapped.empty())
+                {
+                    const int ch = m.getChannel();
+                    if ((m.isNoteOnOrOff() && mapped.count (key (1, ch, m.getNoteNumber())))
+                        || (m.isController() && mapped.count (key (2, ch, m.getControllerNumber())))) continue;
+                }
+                filtered.addEvent (m, meta.samplePosition - done);
+            }
+        }
+
+        const bool doPanic = panicFlag.exchange (false);
+
+        // Transporte y metrónomo
+        clickBuf.clear (0, n);
+        if (startRequested.exchange (false)) { transportPos = 0; nextBeatPos = 0; beatIndex = 0; }
+        if (running.load())
+        {
+            const double beatLen = sampleRate * 60.0 / jmax (30.0f, bpm.load());
+            auto* cl = clickBuf.getWritePointer (0);
+            for (int i = 0; i < n; ++i)
+            {
+                if (transportPos >= nextBeatPos)
+                {
+                    const int b = beatIndex % jmax (1, beatsPerBar.load());
+                    clickDown = (b == 0); clickLeft = (int) (sampleRate * 0.045); clickPhase = 0; lastBeat = b;
+                    nextBeatPos += beatLen; ++beatIndex;
+                }
+                if (clickLeft > 0)
+                {
+                    const double f = clickDown ? 1600.0 : 1050.0;
+                    const float env = (float) clickLeft / (float) (sampleRate * 0.045);
+                    cl[i] = (float) std::sin (clickPhase) * env * env * (clickDown ? 0.9f : 0.55f);
+                    clickPhase += MathConstants<double>::twoPi * f / sampleRate; --clickLeft;
+                }
+                transportPos += 1.0;
+            }
+            clickBuf.copyFrom (1, 0, clickBuf, 0, 0, n);
+        }
+
+        masterBuf.clear (0, n); sendABuf.clear (0, n); sendBBuf.clear (0, n);
+        const float* inPtrs[64] = {};
+        for (int c = 0; c < jmin (numIn, 64); ++c) inPtrs[c] = in[c] != nullptr ? in[c] + done : nullptr;
+
+        // Capas y drone
+        for (auto* s : slots)
+        {
+            if (s->kind == Slot::Kind::fx) continue;
+            if (s->kind == Slot::Kind::layer) buildLayerMidi (*s, filtered);
+            else
+            {
+                s->midi.clear();
+                const SpinLock::ScopedTryLockType dl (droneLock);
+                if (dl.isLocked() && droneDirty)
+                {
+                    for (auto nn : droneSounding) if (! droneTarget.contains (nn)) s->midi.addEvent (MidiMessage::noteOff (1, nn), 0);
+                    for (auto nn : droneTarget) if (! droneSounding.contains (nn)) s->midi.addEvent (MidiMessage::noteOn (1, nn, (uint8) 90), 0);
+                    droneSounding = droneTarget; droneDirty = false;
+                }
+            }
+            if (doPanic)
+            {
+                s->midi.addEvent (MidiMessage::controllerEvent (1, 64, 0), 0);
+                s->midi.addEvent (MidiMessage::allNotesOff (1), 0);
+                s->midi.addEvent (MidiMessage::allSoundOff (1), 0);
+                std::fill (std::begin (s->noteMap), std::end (s->noteMap), -1);
+            }
+            renderSlot (*s, inPtrs, jmin (numIn, 64), n);
+            s->dsp.process (s->work, n, s->p);
+            peak (*s, n);
+            const int op = s->outPair.load();
+            if (op >= 0 && 2 * op + 1 < numOut)
+            {
+                if (out[2 * op] != nullptr) FloatVectorOperations::add (out[2 * op] + done, s->work.getReadPointer (0), n);
+                if (out[2 * op + 1] != nullptr) FloatVectorOperations::add (out[2 * op + 1] + done, s->work.getReadPointer (1), n);
+            }
+            else mixInto (masterBuf, s->work, n);
+            const float a = s->p.sendA.load(), b = s->p.sendB.load();
+            if (a > 0.0001f) mixInto (sendABuf, s->work, n, a * a);
+            if (b > 0.0001f) mixInto (sendBBuf, s->work, n, b * b);
+        }
+
+        // Buses de efectos
+        for (auto* s : slots)
+        {
+            if (s->kind != Slot::Kind::fx) continue;
+            auto& src = s->id == "fxA" ? sendABuf : sendBBuf;
+            s->work.copyFrom (0, 0, src, 0, 0, n); s->work.copyFrom (1, 0, src, 1, 0, n);
+            s->midi.clear();
+            renderSlot (*s, inPtrs, 0, n);
+            s->dsp.process (s->work, n, s->p);
+            peak (*s, n);
+            mixInto (masterBuf, s->work, n);
+        }
+
+        // Loops
+        loopsBuf.clear (0, n);
+        const double beatLen = sampleRate * 60.0 / jmax (30.0f, bpm.load());
+        for (auto* L : loops)
+        {
+            if (L->pendingStop.exchange (false)) { L->playing = false; }
+            int startAt = -1;
+            if (L->pendingStart.load())
+            {
+                const int q = quant.load();
+                if (! running.load() || q == 0) startAt = 0;
+                else
+                {
+                    const double unit = beatLen * (q == 2 ? jmax (1, beatsPerBar.load()) : 1);
+                    const double p0 = transportPos - n; // posición al inicio del tramo
+                    const double nb = std::ceil (p0 / unit - 1e-9) * unit;
+                    if (nb - p0 < n) startAt = jmax (0, (int) (nb - p0));
+                }
+                if (startAt >= 0) { L->pendingStart = false; L->pos = 0.0; L->playing = true; }
+            }
+            if (! L->playing.load() || L->data.getNumSamples() < 2) continue;
+            const int len = L->data.getNumSamples();
+            const double ratio = L->fileRate / sampleRate;
+            const float g = L->vol.load() * L->vol.load();
+            const auto* dl = L->data.getReadPointer (0); const auto* dr = L->data.getReadPointer (L->data.getNumChannels() > 1 ? 1 : 0);
+            auto* ol = loopsBuf.getWritePointer (0); auto* orr = loopsBuf.getWritePointer (1);
+            for (int i = jmax (0, startAt); i < n; ++i)
+            {
+                int idx = (int) L->pos;
+                if (idx >= len - 1)
+                {
+                    if (L->loop.load()) { L->pos -= (len - 1); idx = (int) L->pos; }
+                    else { L->playing = false; break; }
+                }
+                const float fr = (float) (L->pos - idx);
+                ol[i] += g * (dl[idx] + fr * (dl[idx + 1] - dl[idx]));
+                orr[i] += g * (dr[idx] + fr * (dr[idx + 1] - dr[idx]));
+                L->pos += ratio;
+            }
+        }
+        loopsDsp.process (loopsBuf, n, loopsStrip);
+        { const float m = loopsBuf.getMagnitude (0, n); if (m > loopsPeak.load()) loopsPeak = m; }
+        mixInto (masterBuf, loopsBuf, n);
+
+        // Master
+        master.dsp.process (masterBuf, n, master.p);
+        { const float l = masterBuf.getMagnitude (0, 0, n), r = masterBuf.getMagnitude (1, 0, n); if (l > masterPeakL.load()) masterPeakL = l; if (r > masterPeakR.load()) masterPeakR = r; }
+        const int mp = jmax (0, master.outPair.load());
+        if (2 * mp + 1 < numOut)
+        {
+            if (out[2 * mp] != nullptr) FloatVectorOperations::add (out[2 * mp] + done, masterBuf.getReadPointer (0), n);
+            if (out[2 * mp + 1] != nullptr) FloatVectorOperations::add (out[2 * mp + 1] + done, masterBuf.getReadPointer (1), n);
+        }
+        else if (numOut > 0 && out[0] != nullptr) FloatVectorOperations::add (out[0] + done, masterBuf.getReadPointer (0), n);
+
+        // Click (no pasa por el master: puede ir a una salida propia para los audífonos)
+        if (running.load() && clickOn.load())
+        {
+            const float cg = clickVol.load() * clickVol.load();
+            const int cp = clickOutPair.load() >= 0 ? clickOutPair.load() : mp;
+            for (int c = 0; c < 2; ++c)
+                if (2 * cp + c < numOut && out[2 * cp + c] != nullptr)
+                    FloatVectorOperations::addWithMultiply (out[2 * cp + c] + done, clickBuf.getReadPointer (c), cg, n);
+        }
+        done += n;
+    }
+}
+
+//==============================================================================
+bool AudioEngine::setParam (const String& path, const var& v)
+{
+    if (path == "tr")       { transpose = jlimit (-24, 24, (int) v); return true; }
+    if (path == "bpm")      { bpm = jlimit (30.0f, 300.0f, (float) (double) v); return true; }
+    if (path == "beats")    { beatsPerBar = jlimit (1, 16, (int) v); return true; }
+    if (path == "quant")    { quant = jlimit (0, 2, (int) v); return true; }
+    if (path == "metro")    { const bool on = (bool) v; if (on && ! running.load()) startRequested = true; running = on; if (! on) lastBeat = -1; return true; }
+    if (path == "clickVol") { clickVol = (float) (double) v; return true; }
+    if (path == "clickOn")  { clickOn = (bool) v; return true; }
+    if (path == "clickOut") { clickOutPair = (int) v; return true; }
+    if (path == "loopsVol") { loopsStrip.vol = (float) (double) v; return true; }
+    if (path == "loopsMute"){ loopsStrip.mute = (bool) v; return true; }
+    if (path.startsWith ("loop"))
+    {
+        const int i = path.fromFirstOccurrenceOf ("loop", false, false).upToFirstOccurrenceOf (".", false, false).getIntValue();
+        const String f = path.fromFirstOccurrenceOf (".", false, false);
+        if (! isPositiveAndBelow (i, loops.size())) return false;
+        if (f == "vol")  { loops[i]->vol = (float) (double) v; return true; }
+        if (f == "loop") { loops[i]->loop = (bool) v; return true; }
+        return false;
+    }
+
+    auto* s = find (path.upToFirstOccurrenceOf (".", false, false));
+    if (s == nullptr) return false;
+    const String f = path.fromFirstOccurrenceOf (".", false, false);
+    if (auto* fp = s->p.f (f)) { fp->store ((float) (double) v); return true; }
+    if (auto* bp = s->p.b (f)) { bp->store ((bool) v); return true; }
+    if (f == "on")      { s->on = (bool) v; return true; }
+    if (f == "lo")      { s->lo = jlimit (0, 127, (int) v); return true; }
+    if (f == "hi")      { s->hi = jlimit (0, 127, (int) v); return true; }
+    if (f == "oct")     { s->oct = jlimit (-4, 4, (int) v); return true; }
+    if (f == "semi")    { s->semi = jlimit (-24, 24, (int) v); return true; }
+    if (f == "outPair") { s->outPair = (int) v; return true; }
+    if (f == "inL")     { s->inL = (int) v; return true; }
+    if (f == "inR")     { s->inR = (int) v; return true; }
+    if (f == "room")    { s->roomSize = (float) (double) v; return true; }
+    if (f == "dlyDiv")  { s->delay.division = (float) (double) v; return true; }
+    if (f == "dlyFb")   { s->delay.feedback = (float) (double) v; return true; }
+    return false;
+}
+
+var AudioEngine::getState()
+{
+    auto* o = new DynamicObject();
+    o->setProperty ("tr", transpose.load()); o->setProperty ("bpm", bpm.load()); o->setProperty ("beats", beatsPerBar.load());
+    o->setProperty ("quant", quant.load()); o->setProperty ("metro", running.load()); o->setProperty ("clickVol", clickVol.load());
+    o->setProperty ("clickOn", clickOn.load()); o->setProperty ("clickOut", clickOutPair.load()); o->setProperty ("loopsVol", loopsStrip.vol.load());
+    o->setProperty ("loopsMute", loopsStrip.mute.load());
+    auto slotVar = [] (Slot& s)
+    {
+        auto* so = new DynamicObject();
+        so->setProperty ("id", s.id);
+        so->setProperty ("src", s.src == Slot::Src::plugin ? "plugin" : s.src == Slot::Src::input ? "input" : "none");
+        so->setProperty ("pluginName", s.pluginName); so->setProperty ("pluginId", s.pluginId);
+        so->setProperty ("hasEditor", s.plugin != nullptr && s.plugin->hasEditor());
+        so->setProperty ("inL", s.inL.load()); so->setProperty ("inR", s.inR.load()); so->setProperty ("outPair", s.outPair.load());
+        so->setProperty ("on", s.on.load()); so->setProperty ("lo", s.lo.load()); so->setProperty ("hi", s.hi.load());
+        so->setProperty ("oct", s.oct.load()); so->setProperty ("semi", s.semi.load());
+        so->setProperty ("room", s.roomSize.load()); so->setProperty ("dlyDiv", s.delay.division.load()); so->setProperty ("dlyFb", s.delay.feedback.load());
+        so->setProperty ("strip", s.p.toVar());
+        return var (so);
+    };
+    Array<var> arr; for (auto* s : slots) arr.add (slotVar (*s));
+    o->setProperty ("slots", arr);
+    o->setProperty ("master", slotVar (master));
+    Array<var> la;
+    for (auto* L : loops) { auto* lo = new DynamicObject(); lo->setProperty ("name", L->name); lo->setProperty ("loop", L->loop.load()); lo->setProperty ("vol", L->vol.load()); lo->setProperty ("playing", L->playing.load() || L->pendingStart.load()); la.add (var (lo)); }
+    o->setProperty ("loops", la);
+    return var (o);
+}
+
+var AudioEngine::getDeviceInfo()
+{
+    auto* o = new DynamicObject();
+    if (auto* d = deviceManager.getCurrentAudioDevice())
+    {
+        o->setProperty ("type", d->getTypeName()); o->setProperty ("name", d->getName());
+        o->setProperty ("sampleRate", d->getCurrentSampleRate()); o->setProperty ("buffer", d->getCurrentBufferSizeSamples());
+        const double lat = (d->getInputLatencyInSamples() + d->getOutputLatencyInSamples() + d->getCurrentBufferSizeSamples()) / jmax (1.0, d->getCurrentSampleRate()) * 1000.0;
+        o->setProperty ("latencyMs", lat);
+        Array<var> ins, outs;
+        const auto inNames = d->getInputChannelNames(), outNames = d->getOutputChannelNames();
+        const auto inAct = d->getActiveInputChannels(), outAct = d->getActiveOutputChannels();
+        for (int i = 0; i < inNames.size(); ++i) if (inAct[i]) { auto* c = new DynamicObject(); c->setProperty ("index", i); c->setProperty ("name", inNames[i]); ins.add (var (c)); }
+        for (int i = 0; i + 1 < outNames.size() + 1; i += 2) if (outAct[i]) { auto* c = new DynamicObject(); c->setProperty ("pair", i / 2); c->setProperty ("name", outNames[i] + (i + 1 < outNames.size() ? " / " + outNames[i + 1] : String())); outs.add (var (c)); }
+        o->setProperty ("inputs", ins); o->setProperty ("outputs", outs);
+    }
+    else o->setProperty ("name", "Sin dispositivo de audio");
+    Array<var> mi; for (auto& d : MidiInput::getAvailableDevices()) mi.add (d.name);
+    o->setProperty ("midiInputs", mi);
+    String outName; const auto outId = deviceManager.getDefaultMidiOutputIdentifier();
+    for (auto& d : MidiOutput::getAvailableDevices()) if (d.identifier == outId) outName = d.name;
+    o->setProperty ("midiOutput", outName);
+    return var (o);
+}
+
+var AudioEngine::listPlugins()
+{
+    Array<var> arr;
+    for (auto& t : knownPlugins.getTypes())
+    {
+        auto* o = new DynamicObject();
+        o->setProperty ("id", t.createIdentifierString()); o->setProperty ("name", t.name); o->setProperty ("vendor", t.manufacturerName);
+        o->setProperty ("instrument", t.isInstrument); o->setProperty ("format", t.pluginFormatName); o->setProperty ("category", t.category);
+        arr.add (var (o));
+    }
+    return arr;
+}
+
+String AudioEngine::loadPlugin (const String& slotId, const String& identifier, const MemoryBlock* state)
+{
+    auto* s = find (slotId);
+    if (s == nullptr || s == &master) return "Ranura desconocida";
+    auto desc = knownPlugins.getTypeForIdentifierString (identifier);
+    if (desc == nullptr) return "Ese plugin no está en la lista. Abre el escáner de plugins.";
+    String err;
+    auto inst = formatManager.createPluginInstance (*desc, sampleRate, blockSize, err);
+    if (inst == nullptr) return err.isNotEmpty() ? err : "No se pudo cargar el plugin";
+    if (state != nullptr && state->getSize() > 0) inst->setStateInformation (state->getData(), (int) state->getSize());
+    inst->enableAllBuses();
+    inst->setRateAndBufferSizeDetails (sampleRate, blockSize);
+    inst->prepareToPlay (sampleRate, blockSize);
+    const int ch = jmax (2, inst->getTotalNumInputChannels(), inst->getTotalNumOutputChannels());
+
+    if (onPluginRemoved) onPluginRemoved (slotId);
+    std::unique_ptr<AudioPluginInstance> old;
+    {
+        AudioBuffer<float> newWork (ch, blockSize); newWork.clear();
+        const SpinLock::ScopedLockType sl (lock);
+        old = std::move (s->plugin);
+        s->plugin = std::move (inst);
+        s->src = Slot::Src::plugin; s->pluginId = identifier; s->pluginName = desc->name; s->pluginChannels = ch;
+        std::swap (s->work, newWork);
+        std::fill (std::begin (s->noteMap), std::end (s->noteMap), -1);
+    }
+    if (old != nullptr) old->releaseResources();
+    saveState();
+    return {};
+}
+
+void AudioEngine::setInputSource (const String& slotId, int inL, int inR)
+{
+    auto* s = find (slotId); if (s == nullptr || s->kind == Slot::Kind::fx) return;
+    if (onPluginRemoved) onPluginRemoved (slotId);
+    std::unique_ptr<AudioPluginInstance> old;
+    { const SpinLock::ScopedLockType sl (lock); old = std::move (s->plugin); s->src = Slot::Src::input; s->pluginName = {}; s->pluginId = {}; s->inL = inL; s->inR = inR; s->pluginChannels = 2; }
+    if (old != nullptr) old->releaseResources();
+    saveState();
+}
+
+void AudioEngine::clearSource (const String& slotId)
+{
+    auto* s = find (slotId); if (s == nullptr || s == &master) return;
+    if (onPluginRemoved) onPluginRemoved (slotId);
+    std::unique_ptr<AudioPluginInstance> old;
+    { const SpinLock::ScopedLockType sl (lock); old = std::move (s->plugin); s->src = Slot::Src::none; s->pluginName = {}; s->pluginId = {}; s->pluginChannels = 2; }
+    if (old != nullptr) old->releaseResources();
+    saveState();
+}
+
+AudioPluginInstance* AudioEngine::getPlugin (const String& slotId) { auto* s = find (slotId); return s != nullptr ? s->plugin.get() : nullptr; }
+String AudioEngine::getPluginName (const String& slotId) { auto* s = find (slotId); return s != nullptr ? s->pluginName : String(); }
+
+void AudioEngine::uiNote (int note, int vel)
+{
+    auto m = vel > 0 ? MidiMessage::noteOn (1, jlimit (0, 127, note), (uint8) jlimit (1, 127, vel)) : MidiMessage::noteOff (1, jlimit (0, 127, note));
+    m.setTimeStamp (Time::getMillisecondCounterHiRes() * 0.001);
+    collector.addMessageToQueue (m);
+}
+
+void AudioEngine::panic() { panicFlag = true; const SpinLock::ScopedLockType dl (droneLock); droneTarget.clear(); droneDirty = true; }
+
+void AudioEngine::setDroneNotes (const Array<int>& notes)
+{
+    const SpinLock::ScopedLockType dl (droneLock);
+    droneTarget.clearQuick();
+    for (auto nn : notes) if (isPositiveAndBelow (nn, 128) && droneTarget.size() < 32) droneTarget.add (nn);
+    droneDirty = true;
+}
+
+void AudioEngine::setMappedControls (const var& list)
+{
+    std::set<int> m;
+    if (auto* arr = list.getArray())
+        for (auto& e : *arr) m.insert (key (e["t"].toString() == "n" ? 1 : 2, (int) e["ch"], (int) e["num"]));
+    const SpinLock::ScopedLockType sl (mapLock);
+    mapped.swap (m);
+}
+
+void AudioEngine::sendMidiOut (const Array<var>& bytes)
+{
+    if (bytes.isEmpty()) return;
+    auto* outDev = deviceManager.getDefaultMidiOutput();
+    if (outDev == nullptr) return;
+    const int b0 = (int) bytes[0], b1 = bytes.size() > 1 ? (int) bytes[1] : 0, b2 = bytes.size() > 2 ? (int) bytes[2] : 0;
+    outDev->sendMessageNow (bytes.size() >= 3 ? MidiMessage (b0, b1, b2) : bytes.size() == 2 ? MidiMessage (b0, b1) : MidiMessage (b0));
+}
+
+String AudioEngine::loadLoop (int index, const File& file)
+{
+    if (! isPositiveAndBelow (index, loops.size())) return "Pad inválido";
+    AudioFormatManager afm; afm.registerBasicFormats();
+    std::unique_ptr<AudioFormatReader> reader (afm.createReaderFor (file));
+    if (reader == nullptr) return "Formato de audio no soportado";
+    if (reader->lengthInSamples > (int64) (reader->sampleRate * 600)) return "El audio dura más de 10 minutos";
+    const int chans = reader->numChannels > 1 ? 2 : 1;
+    AudioBuffer<float> data (chans, (int) reader->lengthInSamples);
+    reader->read (&data, 0, (int) reader->lengthInSamples, 0, true, data.getNumChannels() > 1);
+    auto* L = loops[index];
+    {
+        const SpinLock::ScopedLockType sl (lock);
+        std::swap (L->data, data); L->fileRate = reader->sampleRate; L->playing = false; L->pendingStart = false; L->pos = 0;
+        L->name = file.getFileNameWithoutExtension();
+    }
+    loopPaths.set (index, file.getFullPathName());
+    saveState();
+    return {};
+}
+
+void AudioEngine::clearLoop (int index)
+{
+    if (! isPositiveAndBelow (index, loops.size())) return;
+    AudioBuffer<float> empty;
+    { const SpinLock::ScopedLockType sl (lock); std::swap (loops[index]->data, empty); loops[index]->playing = false; loops[index]->name = {}; }
+    loopPaths.set (index, {});
+    saveState();
+}
+
+void AudioEngine::triggerLoop (int index)
+{
+    if (! isPositiveAndBelow (index, loops.size())) return;
+    auto* L = loops[index];
+    if (L->data.getNumSamples() == 0) return;
+    if (L->playing.load() || L->pendingStart.load()) { L->pendingStart = false; L->pendingStop = true; return; }
+    L->pendingStart = true;
+}
+
+void AudioEngine::stopLoops() { for (auto* L : loops) { L->pendingStart = false; L->pendingStop = true; } }
+
+var AudioEngine::getMeters()
+{
+    auto* o = new DynamicObject();
+    for (auto* s : slots) o->setProperty (s->id, Array<var> { s->peakL.exchange (0.0f), s->peakR.exchange (0.0f) });
+    o->setProperty ("master", Array<var> { masterPeakL.exchange (0.0f), masterPeakR.exchange (0.0f) });
+    o->setProperty ("loops", loopsPeak.exchange (0.0f));
+    o->setProperty ("beat", running.load() ? lastBeat.load() : -1);
+    Array<var> lp; for (auto* L : loops) lp.add (L->playing.load() ? 2 : L->pendingStart.load() ? 1 : 0);
+    o->setProperty ("loopState", lp);
+    return var (o);
+}
+} // namespace tev

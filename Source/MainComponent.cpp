@@ -1,0 +1,218 @@
+#include "MainComponent.h"
+#include "BinaryData.h"
+
+namespace tev
+{
+//==============================================================================
+PluginWindow::PluginWindow (AudioPluginInstance& p, const String& title, std::function<void()> onCloseIn)
+    : DocumentWindow (title, Colour (0xff18191c), DocumentWindow::closeButton | DocumentWindow::minimiseButton),
+      onClose (std::move (onCloseIn))
+{
+    setUsingNativeTitleBar (true);
+    AudioProcessorEditor* ed = p.hasEditor() ? p.createEditorIfNeeded() : nullptr;
+    if (ed == nullptr) ed = new GenericAudioProcessorEditor (p);
+    setContentOwned (ed, true);
+    setResizable (ed->isResizable(), false);
+    centreWithSize (getWidth(), getHeight());
+    setVisible (true);
+}
+
+//==============================================================================
+using Fn = WebBrowserComponent::NativeFunctionCompletion;
+using Args = Array<var>;
+
+MainComponent::MainComponent (AudioEngine& e, ApplicationProperties& p) : engine (e), props (p)
+{
+    engine.onPluginRemoved = [this] (const String& slotId) { closeEditor (slotId); };
+    browser = std::make_unique<WebBrowserComponent> (makeOptions());
+    addAndMakeVisible (*browser);
+    browser->goToURL (WebBrowserComponent::getResourceProviderRoot());
+    setSize (1366, 800);
+    startTimerHz (30);
+    if (JUCEApplicationBase::getCommandLineParameters().contains ("--selftest"))
+        Timer::callAfterDelay (45000, [] {
+            File::getSpecialLocation (File::tempDirectory).getChildFile ("tev-selftest.txt").replaceWithText ("FALLO: la interfaz no respondió en 45 s");
+            JUCEApplicationBase::quit(); });
+}
+
+MainComponent::~MainComponent()
+{
+    stopTimer();
+    engine.onPluginRemoved = nullptr;
+    closeAllPluginWindows();
+}
+
+void MainComponent::resized() { if (browser != nullptr) browser->setBounds (getLocalBounds()); }
+
+void MainComponent::closeAllPluginWindows() { pluginWindows.clear(); }
+
+void MainComponent::timerCallback()
+{
+    auto* o = new DynamicObject();
+    o->setProperty ("meters", engine.getMeters());
+    Array<var> midi; engine.popMidiForUi (midi);
+    if (! midi.isEmpty()) o->setProperty ("midi", midi);
+    browser->emitEventIfBrowserIsVisible ("tick", var (o));
+    if (++saveCounter >= 30 * 120) { saveCounter = 0; engine.saveState(); } // respaldo cada 2 minutos
+}
+
+std::optional<WebBrowserComponent::Resource> MainComponent::getResource (const String& url)
+{
+    const String path = url.fromFirstOccurrenceOf ("/", false, false).upToFirstOccurrenceOf ("?", false, false);
+    const char* data = nullptr; int size = 0; String mime = "text/html";
+    if (path.isEmpty() || path == "index.html") { data = BinaryData::index_html; size = BinaryData::index_htmlSize; }
+    else if (path == "icon.svg")                 { data = BinaryData::icon_svg;   size = BinaryData::icon_svgSize; mime = "image/svg+xml"; }
+    if (data == nullptr) return std::nullopt;
+    std::vector<std::byte> bytes ((size_t) size);
+    std::memcpy (bytes.data(), data, (size_t) size);
+    return WebBrowserComponent::Resource { std::move (bytes), mime };
+}
+
+WebBrowserComponent::Options MainComponent::makeOptions()
+{
+    const File userData = File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile ("TecladoEnVivo").getChildFile ("WebView2");
+    auto opts = WebBrowserComponent::Options {}
+        .withBackend (WebBrowserComponent::Options::Backend::webview2)
+        .withWinWebView2Options (WebBrowserComponent::Options::WinWebView2 {}
+                                     .withUserDataFolder (userData)
+                                     .withBackgroundColour (Colour (0xff0b0b0c))
+                                     .withStatusBarDisabled()
+                                     .withBuiltInErrorPageDisabled())
+        .withNativeIntegrationEnabled()
+        .withKeepPageLoadedWhenBrowserIsHidden()
+        .withResourceProvider ([this] (const String& url) { return getResource (url); })
+        .withInitialisationData ("native", true)
+        .withInitialisationData ("selftest", JUCEApplicationBase::getCommandLineParameters().contains ("--selftest"));
+
+    auto fn = [&opts] (const char* name, WebBrowserComponent::NativeFunction f) { opts = opts.withNativeFunction (name, std::move (f)); };
+
+    fn ("getState",      [this] (const Args&, Fn done) { done (engine.getState()); });
+    fn ("getDeviceInfo", [this] (const Args&, Fn done) { done (engine.getDeviceInfo()); });
+    fn ("listPlugins",   [this] (const Args&, Fn done) { done (engine.listPlugins()); });
+    fn ("setParam",      [this] (const Args& a, Fn done) { done (a.size() >= 2 && engine.setParam (a[0].toString(), a[1])); });
+    fn ("setParams",     [this] (const Args& a, Fn done)
+    {
+        int count = 0;
+        if (a.size() >= 1)
+            if (auto* o = a[0].getDynamicObject())
+                for (auto& pr : o->getProperties()) count += engine.setParam (pr.name.toString(), pr.value) ? 1 : 0;
+        done (count);
+    });
+    fn ("loadPlugin",    [this] (const Args& a, Fn done) { done (a.size() >= 2 ? engine.loadPlugin (a[0].toString(), a[1].toString()) : String ("Faltan datos")); });
+    fn ("setInput",      [this] (const Args& a, Fn done) { if (a.size() >= 3) engine.setInputSource (a[0].toString(), (int) a[1], (int) a[2]); done (true); });
+    fn ("clearSource",   [this] (const Args& a, Fn done) { if (a.size() >= 1) engine.clearSource (a[0].toString()); done (true); });
+    fn ("showEditor",    [this] (const Args& a, Fn done) { if (a.size() >= 1) showEditor (a[0].toString()); done (true); });
+    fn ("openAudioSettings", [this] (const Args&, Fn done) { showAudioSettings(); done (true); });
+    fn ("openPluginScanner", [this] (const Args&, Fn done) { showPluginScanner(); done (true); });
+    fn ("note",          [this] (const Args& a, Fn done) { if (a.size() >= 2) engine.uiNote ((int) a[0], (int) a[1]); done (true); });
+    fn ("panic",         [this] (const Args&, Fn done) { engine.panic(); done (true); });
+    fn ("drone",         [this] (const Args& a, Fn done)
+    {
+        Array<int> notes; if (a.size() >= 1) if (auto* arr = a[0].getArray()) for (auto& v : *arr) notes.add ((int) v);
+        engine.setDroneNotes (notes); done (true);
+    });
+    fn ("setMapped",     [this] (const Args& a, Fn done) { if (a.size() >= 1) engine.setMappedControls (a[0]); done (true); });
+    fn ("midiOut",       [this] (const Args& a, Fn done) { if (a.size() >= 1) if (auto* arr = a[0].getArray()) engine.sendMidiOut (*arr); done (true); });
+    fn ("loadLoop",      [this] (const Args& a, Fn done)
+    {
+        const int idx = a.size() >= 1 ? (int) a[0] : 0;
+        chooser = std::make_unique<FileChooser> ("Elige un audio para el pad " + String (idx + 1), File(), "*.wav;*.aif;*.aiff;*.mp3;*.flac;*.ogg");
+        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+                              [this, idx, done] (const FileChooser& fc)
+                              {
+                                  const File f = fc.getResult();
+                                  if (f == File()) { done (String()); return; }
+                                  const String err = engine.loadLoop (idx, f);
+                                  done (err.isEmpty() ? f.getFileNameWithoutExtension() : String ("!") + err);
+                              });
+    });
+    fn ("clearLoop",     [this] (const Args& a, Fn done) { if (a.size() >= 1) engine.clearLoop ((int) a[0]); done (true); });
+    fn ("triggerLoop",   [this] (const Args& a, Fn done) { if (a.size() >= 1) engine.triggerLoop ((int) a[0]); done (true); });
+    fn ("stopLoops",     [this] (const Args&, Fn done) { engine.stopLoops(); done (true); });
+    fn ("saveUi",        [this] (const Args& a, Fn done)
+    {
+        if (a.size() >= 1) { props.getUserSettings()->setValue ("ui", a[0].toString()); props.saveIfNeeded(); }
+        done (true);
+    });
+    fn ("loadUi",        [this] (const Args&, Fn done) { done (props.getUserSettings()->getValue ("ui")); });
+    fn ("saveEngine",    [this] (const Args&, Fn done) { engine.saveState(); done (true); });
+    fn ("exportFile",    [this] (const Args& a, Fn done)
+    {
+        const String text = a.size() >= 1 ? a[0].toString() : String();
+        chooser = std::make_unique<FileChooser> ("Guardar configuración", File::getSpecialLocation (File::userDocumentsDirectory).getChildFile ("teclado-en-vivo.json"), "*.json");
+        chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::warnAboutOverwriting,
+                              [text, done] (const FileChooser& fc) { const File f = fc.getResult(); done (f != File() && f.replaceWithText (text)); });
+    });
+    fn ("importFile",    [this] (const Args&, Fn done)
+    {
+        chooser = std::make_unique<FileChooser> ("Abrir configuración", File::getSpecialLocation (File::userDocumentsDirectory), "*.json");
+        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+                              [done] (const FileChooser& fc) { const File f = fc.getResult(); done (f.existsAsFile() ? f.loadFileAsString() : String()); });
+    });
+    fn ("selfTest",      [] (const Args& a, Fn done)
+    {
+        // Prueba automática de arranque (la usa la compilación en GitHub): escribe el resultado y cierra
+        File::getSpecialLocation (File::tempDirectory).getChildFile ("tev-selftest.txt").replaceWithText (a.size() >= 1 ? a[0].toString() : String ("sin datos"));
+        done (true);
+        Timer::callAfterDelay (500, [] { JUCEApplicationBase::quit(); });
+    });
+    fn ("toggleFullScreen", [this] (const Args&, Fn done)
+    {
+        if (auto* w = findParentComponentOfClass<DocumentWindow>()) w->setFullScreen (! w->isFullScreen());
+        done (true);
+    });
+    return opts;
+}
+
+void MainComponent::showAudioSettings()
+{
+    auto* sel = new AudioDeviceSelectorComponent (engine.deviceManager, 0, 32, 0, 32, true, true, true, false);
+    sel->setSize (620, 640);
+    DialogWindow::LaunchOptions o;
+    o.content.setOwned (sel);
+    o.dialogTitle = "Configuración de audio y MIDI";
+    o.dialogBackgroundColour = Colour (0xff18191c);
+    o.escapeKeyTriggersCloseButton = true;
+    o.useNativeTitleBar = true;
+    o.resizable = true;
+    o.launchAsync();
+}
+
+void MainComponent::showPluginScanner()
+{
+    const File dataDir = File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile ("TecladoEnVivo");
+    dataDir.createDirectory();
+    auto* list = new PluginListComponent (engine.formatManager, engine.knownPlugins, dataDir.getChildFile ("escaneo-en-curso.txt"),
+                                          props.getUserSettings(), true);
+    list->setSize (760, 520);
+    DialogWindow::LaunchOptions o;
+    o.content.setOwned (list);
+    o.dialogTitle = "Plugins VST3 — usa Opciones > Buscar plugins nuevos";
+    o.dialogBackgroundColour = Colour (0xff18191c);
+    o.escapeKeyTriggersCloseButton = true;
+    o.useNativeTitleBar = true;
+    o.resizable = true;
+    o.launchAsync();
+}
+
+void MainComponent::showEditor (const String& slotId)
+{
+    if (auto it = pluginWindows.find (slotId); it != pluginWindows.end()) { it->second->toFront (true); return; }
+    auto* plug = engine.getPlugin (slotId);
+    if (plug == nullptr) return;
+    const String names[] = { "l0","l1","l2","l3","l4","l5" };
+    String title = engine.getPluginName (slotId);
+    for (int i = 0; i < 6; ++i) if (slotId == names[i]) title = "Capa " + String (i + 1) + " — " + title;
+    if (slotId == "drone") title = "Pad ambiental — " + title;
+    if (slotId.startsWith ("fx")) title = "FX " + slotId.getLastCharacters (1) + " — " + title;
+    pluginWindows[slotId] = std::make_unique<PluginWindow> (*plug, title, [this, slotId]
+    {
+        MessageManager::callAsync ([this, slotId] { closeEditor (slotId); });
+    });
+}
+
+void MainComponent::closeEditor (const String& slotId)
+{
+    if (auto it = pluginWindows.find (slotId); it != pluginWindows.end()) pluginWindows.erase (it);
+}
+} // namespace tev
