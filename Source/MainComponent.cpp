@@ -48,6 +48,7 @@ void MainComponent::closeAllPluginWindows() { pluginWindows.clear(); }
 
 void MainComponent::timerCallback()
 {
+    if (scanner != nullptr) scanStep();
     auto* o = new DynamicObject();
     o->setProperty ("meters", engine.getMeters());
     Array<var> midi; engine.popMidiForUi (midi);
@@ -156,6 +157,31 @@ WebBrowserComponent::Options MainComponent::makeOptions()
         done (true);
         Timer::callAfterDelay (500, [] { JUCEApplicationBase::quit(); });
     });
+    fn ("scanPlugins",   [this] (const Args& a, Fn done) { startPluginScan (a.size() >= 1 && (bool) a[0]); done (true); });
+    fn ("pluginDiagnostics", [this] (const Args&, Fn done) { done (pluginDiagnostics()); });
+    fn ("addPluginFolder", [this] (const Args&, Fn done)
+    {
+        chooser = std::make_unique<FileChooser> ("Elige la carpeta donde están tus plugins VST3", File::getSpecialLocation (File::globalApplicationsDirectory));
+        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
+                              [this, done] (const FileChooser& fc)
+                              {
+                                  const File f = fc.getResult();
+                                  if (! f.isDirectory()) { done (String()); return; }
+                                  auto* st = props.getUserSettings();
+                                  StringArray extra; extra.addTokens (st->getValue ("pluginFolders"), ";", "");
+                                  extra.addIfNotAlreadyThere (f.getFullPathName()); extra.removeEmptyStrings();
+                                  st->setValue ("pluginFolders", extra.joinIntoString (";")); props.saveIfNeeded();
+                                  done (f.getFullPathName());
+                              });
+    });
+    fn ("removePluginFolder", [this] (const Args& a, Fn done)
+    {
+        auto* st = props.getUserSettings();
+        StringArray extra; extra.addTokens (st->getValue ("pluginFolders"), ";", "");
+        if (a.size() >= 1) extra.removeString (a[0].toString());
+        st->setValue ("pluginFolders", extra.joinIntoString (";")); props.saveIfNeeded();
+        done (true);
+    });
     fn ("toggleFullScreen", [this] (const Args&, Fn done)
     {
         if (auto* w = findParentComponentOfClass<DocumentWindow>()) w->setFullScreen (! w->isFullScreen());
@@ -214,5 +240,99 @@ void MainComponent::showEditor (const String& slotId)
 void MainComponent::closeEditor (const String& slotId)
 {
     if (auto it = pluginWindows.find (slotId); it != pluginWindows.end()) pluginWindows.erase (it);
+}
+//==============================================================================
+static AudioPluginFormat* findVst3 (AudioPluginFormatManager& fm)
+{
+    for (int i = 0; i < fm.getNumFormats(); ++i)
+        if (fm.getFormat (i)->getName() == "VST3") return fm.getFormat (i);
+    return nullptr;
+}
+
+FileSearchPath MainComponent::pluginSearchPath()
+{
+    FileSearchPath path;
+    if (auto* f = findVst3 (engine.formatManager)) path = f->getDefaultLocationsToSearch();
+   #if JUCE_WINDOWS
+    path.addIfNotAlreadyThere (File (SystemStats::getEnvironmentVariable ("CommonProgramFiles", "C:\\Program Files\\Common Files")).getChildFile ("VST3"));
+    path.addIfNotAlreadyThere (File::getSpecialLocation (File::windowsLocalAppData).getChildFile ("Programs").getChildFile ("Common").getChildFile ("VST3"));
+   #endif
+    StringArray extra; extra.addTokens (props.getUserSettings()->getValue ("pluginFolders"), ";", ""); extra.removeEmptyStrings();
+    for (auto& e : extra) path.addIfNotAlreadyThere (File (e));
+    path.removeNonExistentPaths();
+    return path;
+}
+
+void MainComponent::startPluginScan (bool retryIgnored)
+{
+    if (scanner != nullptr) return;
+    auto* vst3 = findVst3 (engine.formatManager);
+    if (vst3 == nullptr) { browser->emitEventIfBrowserIsVisible ("scanDone", var ("Este programa se compiló sin soporte VST3")); return; }
+    if (retryIgnored) engine.knownPlugins.clearBlacklistedFiles();
+    const File dataDir = File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile ("TecladoEnVivo");
+    dataDir.createDirectory();
+    scanTypesBefore = engine.knownPlugins.getNumTypes();
+    scanner = std::make_unique<PluginDirectoryScanner> (engine.knownPlugins, *vst3, pluginSearchPath(), true,
+                                                        dataDir.getChildFile ("escaneo-en-curso.txt"), false);
+}
+
+void MainComponent::scanStep()
+{
+    const String next = File (scanner->getNextPluginFileThatWillBeScanned()).getFileNameWithoutExtension();
+    auto* o = new DynamicObject();
+    o->setProperty ("progress", scanner->getProgress()); o->setProperty ("current", next);
+    o->setProperty ("found", engine.knownPlugins.getNumTypes());
+    browser->emitEventIfBrowserIsVisible ("scan", var (o));
+    String nameScanned;
+    if (scanner->scanNextFile (true, nameScanned)) return;   // queda más por buscar (un archivo por ciclo)
+
+    Array<var> failed; for (auto& f : scanner->getFailedFiles()) failed.add (File (f).getFileName());
+    scanner.reset();
+    engine.saveState();
+    auto diag = pluginDiagnostics();
+    if (auto* d = diag.getDynamicObject()) { d->setProperty ("failed", failed); d->setProperty ("newCount", engine.knownPlugins.getNumTypes() - scanTypesBefore); }
+    browser->emitEventIfBrowserIsVisible ("scanDone", diag);
+}
+
+var MainComponent::pluginDiagnostics()
+{
+    auto* o = new DynamicObject();
+    Array<var> folders;
+    const auto path = pluginSearchPath();
+    StringArray extra; extra.addTokens (props.getUserSettings()->getValue ("pluginFolders"), ";", ""); extra.removeEmptyStrings();
+    for (int i = 0; i < path.getNumPaths(); ++i)
+    {
+        const File dir = path[i];
+        auto* f = new DynamicObject();
+        f->setProperty ("path", dir.getFullPathName()); f->setProperty ("extra", extra.contains (dir.getFullPathName()));
+        const auto found = dir.findChildFiles (File::findFilesAndDirectories | File::ignoreHiddenFiles, true, "*.vst3");
+        StringArray names; for (auto& v : found) if (! v.getParentDirectory().hasFileExtension ("vst3")) names.addIfNotAlreadyThere (v.getFileNameWithoutExtension());
+        f->setProperty ("count", names.size());
+        Array<var> list; for (auto& n : names) list.add (n);
+        f->setProperty ("files", list);
+        folders.add (var (f));
+    }
+    o->setProperty ("folders", folders);
+    Array<var> bl; for (auto& b : engine.knownPlugins.getBlacklistedFiles()) bl.add (File (b).getFileName().isNotEmpty() ? File (b).getFileName() : b);
+    o->setProperty ("ignored", bl);
+    o->setProperty ("known", engine.knownPlugins.getNumTypes());
+
+    // ¿Nexus o Kontakt instalados solo como VST2 (.dll)?
+    Array<var> vst2;
+   #if JUCE_WINDOWS
+    const File pf = File::getSpecialLocation (File::globalApplicationsDirectory);
+    const File common (SystemStats::getEnvironmentVariable ("CommonProgramFiles", "C:\\Program Files\\Common Files"));
+    for (auto dir : { pf.getChildFile ("VSTPlugins"), pf.getChildFile ("Steinberg").getChildFile ("VSTPlugins"), pf.getChildFile ("Common Files").getChildFile ("VST2"),
+                      common.getChildFile ("Steinberg").getChildFile ("VST2"), pf.getChildFile ("Native Instruments").getChildFile ("VSTPlugins 64 bit"), pf.getChildFile ("reFX"),
+                      pf.getChildFile ("VstPlugins") })
+        if (dir.isDirectory())
+            for (auto& dll : dir.findChildFiles (File::findFiles, true, "*.dll"))
+            {
+                const String n = dll.getFileNameWithoutExtension().toLowerCase();
+                if (n.contains ("nexus") || n.contains ("kontakt")) vst2.add (dll.getFullPathName());
+            }
+   #endif
+    o->setProperty ("vst2", vst2);
+    return var (o);
 }
 } // namespace tev

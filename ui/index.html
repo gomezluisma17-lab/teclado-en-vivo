@@ -101,7 +101,7 @@ button{cursor:pointer;touch-action:manipulation}
 <section class="lower">
   <div class="panel brand">
     <div class="bl">
-      <div class="logo"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13.5" fill="none" stroke="#e9e9ea" stroke-width="1.5"/><path d="M8 18h3v-6h2v6h4v-6h2v6h3" fill="none" stroke="#e9e9ea" stroke-width="1.5"/></svg><div><b>Teclado en Vivo</b><small id="ver">Rack de directo · v2.0</small></div></div>
+      <div class="logo"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13.5" fill="none" stroke="#e9e9ea" stroke-width="1.5"/><path d="M8 18h3v-6h2v6h4v-6h2v6h3" fill="none" stroke="#e9e9ea" stroke-width="1.5"/></svg><div><b>Teclado en Vivo</b><small id="ver">Rack de directo · v2.0.1</small></div></div>
       <div class="stat"><span class="led" id="midiLed"></span><span id="devName" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">Audio…</span><span class="beats" id="beats" style="display:flex;gap:3px;margin-left:auto"></span></div>
       <div class="bctl" id="bctl"></div>
     </div>
@@ -245,6 +245,8 @@ const Mock={ls:{},held:new Set(),listen(ev,fn){(this.ls[ev]=this.ls[ev]||[]).pus
     case'loadPlugin':{const s=st.slots.find(x=>x.id===p[0]);const d=this.call('listPlugins').find(x=>x.id===p[1]);if(s&&d)Object.assign(s,{src:'plugin',pluginName:d.name,pluginId:d.id,hasEditor:true});return''}
     case'setInput':{const s=st.slots.find(x=>x.id===p[0]);if(s)Object.assign(s,{src:'input',pluginName:'',inL:p[1],inR:p[2]});return true}
     case'clearSource':{const s=st.slots.find(x=>x.id===p[0]);if(s)Object.assign(s,{src:'none',pluginName:''});return true}
+    case'scanPlugins':{let k=0;const names=['Kontakt 7','Nexus','ValhallaVintageVerb'];const t=setInterval(()=>{k++;(this.ls.scan||[]).forEach(f=>f({progress:k/4,current:names[k-1]||'',found:k}));if(k>=4){clearInterval(t);(this.ls.scanDone||[]).forEach(f=>f(this.call('pluginDiagnostics')))}},400);return true}
+    case'pluginDiagnostics':return{folders:[{path:'C:\\Program Files\\Common Files\\VST3',count:3,files:['Kontakt 7','Nexus','ValhallaVintageVerb'],extra:false}],ignored:[],known:3,vst2:[],failed:[],newCount:3};
     case'loadUi':return localStorage.getItem('tev2:ui')||'';
     case'saveUi':localStorage.setItem('tev2:ui',p[0]);return true;
     case'note':if(p[1]>0)this.held.add(p[0]);else this.held.delete(p[0]);return true;
@@ -493,9 +495,10 @@ async function openSlot(id,tab){const s=slotById(id),c=colorOf(id),isFx=id.start
   AC(id+'.monoT','Mono',()=>setP(id+'.mono',!slotById(id).strip.mono),()=>slotById(id).strip.mono);
   const tabs=isMaster?[['canal','Canal']]:[['fuente','Sonido'],...(isFx||id==='drone'?[]:[['teclado','Teclado']]),['canal','Canal y efectos']];
   let body='';
-  if(modalTab==='fuente'){const list=pluginsCache.filter(p=>isFx?!p.instrument:p.instrument);
-    body=`<div class="row" style="margin-top:6px"><input type="search" id="psearch" placeholder="Buscar plugin…" style="flex:1" aria-label="Buscar plugin"><button class="btn" data-act="scan">Escanear plugins</button>${s.src==='plugin'&&s.hasEditor?`<button class="btn pri" data-act="editor" data-x="${id}">Abrir ventana del plugin</button>`:''}</div>
-    <div class="plist2" id="plist2" style="margin-top:8px">${list.length?list.map(p=>`<button data-act="pick" data-x="${esc(p.id)}" class="${s.pluginId===p.id?'on':''}" data-name="${esc((p.name+' '+p.vendor).toLowerCase())}"><span>${esc(p.name)}</span><small>${esc(p.vendor)} · ${esc(p.format)}</small></button>`).join(''):`<p class="note" style="padding:10px">No hay ${isFx?'efectos':'instrumentos'} en la lista. Pulsa “Escanear plugins” y luego “Opciones → Buscar plugins nuevos”.</p>`}</div>
+  if(modalTab==='fuente'){const want=p=>isFx?!p.instrument:p.instrument;const list=[...pluginsCache].sort((a,b)=>(want(b)-want(a))||a.name.localeCompare(b.name));
+    body=`<div class="row" style="margin-top:6px"><input type="search" id="psearch" placeholder="Buscar plugin…" style="flex:1" aria-label="Buscar plugin"><button class="btn" data-act="autoScan">Buscar mis plugins</button>${s.src==='plugin'&&s.hasEditor?`<button class="btn pri" data-act="editor" data-x="${id}">Abrir ventana del plugin</button>`:''}</div>
+    <div class="plist2" id="plist2" style="margin-top:8px">${list.length?list.map(p=>`<button data-act="pick" data-x="${esc(p.id)}" class="${s.pluginId===p.id?'on':''}" data-name="${esc((p.name+' '+p.vendor).toLowerCase())}"><span>${esc(p.name)}</span><small>${p.instrument?'Instrumento':'Efecto'} · ${esc(p.vendor)}</small></button>`).join(''):`<div style="padding:16px;text-align:center"><p style="margin:0 0 10px">Todavía no hay plugins en la lista.</p><button class="btn pri" data-act="autoScan">Buscar mis plugins ahora</button><p class="note">Busca Kontakt, Nexus y todos tus VST3 en las carpetas de Windows. Tarda de unos segundos a un par de minutos.</p></div>`}</div>
+    <div id="scanBox" class="note" hidden><div style="height:6px;background:#26272b;border-radius:3px;overflow:hidden;margin:8px 0 4px"><div id="scanBar" style="height:100%;width:0;background:#9be15d"></div></div><span id="scanTxt"></span></div>
     ${isFx?`<div class="row" style="margin-top:10px"><button class="btn ${s.src==='none'?'on':''}" data-act="clearSrc" data-x="${id}" style="--c:${c}">Usar ${id==='fxA'?'reverb':'delay'} interno</button></div>
       <div class="kgrid" style="margin-top:10px">${id==='fxA'?group('Reverb interna',null,[[id+'.room','Tamaño']],c):group('Delay interno',null,[[id+'.dlyFb','Feedback']],c)+`<div class="kgroup"><div class="gh">División</div><select data-chg="dlyDiv" data-x="${id}"><option value="1">Negra</option><option value="0.75">Corchea con puntillo</option><option value="0.5">Corchea</option><option value="0.333">Tresillo</option></select></div>`}</div>`
     :`<h4>Entrada de audio (piano externo, voz…)</h4><div class="row"><label>Izquierda <select id="inL">${(devInfo.inputs||[]).map(x=>`<option value="${x.index}">${esc(x.name)}</option>`).join('')}</select></label>
@@ -534,8 +537,11 @@ async function openSettings(tab){modalTab=tab||modalTab||'audio';if(!['audio','c
      <label>Latencia total aprox.<b style="color:var(--ink)">${devInfo.latencyMs?devInfo.latencyMs.toFixed(1)+' ms':'—'}</b></label>
      <label>Entradas MIDI<b style="color:var(--ink)">${esc((devInfo.midiInputs||[]).join(', ')||'Ninguna')}</b></label>
      <label>Salida MIDI (para TouchOSC)<b style="color:var(--ink)">${esc(devInfo.midiOutput||'Ninguna — elígela en Configurar audio')}</b></label></div>
-     <div class="row" style="margin-top:12px"><button class="btn pri" data-act="audioSettings">Configurar audio (ASIO, buffer, entradas y salidas)</button><button class="btn" data-act="scan">Escanear plugins VST3</button></div>
+     <div class="row" style="margin-top:12px"><button class="btn pri" data-act="audioSettings">Configurar audio (ASIO, buffer, entradas y salidas)</button></div>
      <p class="note">En la ventana de audio elige el tipo <b>ASIO</b> y tu interfaz, el tamaño de buffer (128 o 256 muestras es lo normal en vivo) y activa las entradas y salidas que vayas a usar.</p>
+     <h4>Plugins VST3</h4><div class="row"><button class="btn pri" data-act="autoScan">Buscar plugins VST3</button><button class="btn" data-act="addFolder">Agregar carpeta de plugins</button><button class="btn" data-act="diag">Ver diagnóstico</button><button class="btn" data-act="scan">Escáner avanzado</button></div>
+     <div id="scanBox" class="note" hidden><div style="height:6px;background:#26272b;border-radius:3px;overflow:hidden;margin:8px 0 4px"><div id="scanBar" style="height:100%;width:0;background:#9be15d"></div></div><span id="scanTxt"></span></div>
+     <div id="diagBox"></div>
      <h4>Salida del click</h4><div class="row"><select data-chg="clickOut"><option value="-1">Con el master</option>${(devInfo.outputs||[]).map(o=>`<option value="${o.pair}">${esc(o.name)}</option>`).join('')}</select><span class="note" style="margin:0">Mándalo a otra salida para tus audífonos.</span></div>`;
   else if(modalTab==='canciones')b=`<p class="note">Cada parte guarda la mezcla completa: capas encendidas, zonas, volúmenes, EQ, compresión, envíos, efectos, transposición, tempo y pad ambiental. Los plugins cargados se mantienen.</p>
      <table class="tbl" style="margin-top:8px">${U.songs.map((s,i)=>`<tr><td style="width:24px;color:var(--dim)">${i+1}</td><td><input type="text" value="${esc(s.name)}" data-chg="songName" data-x="${i}" style="width:100%"></td>
@@ -567,6 +573,11 @@ const H={
   async pick(x){const id=modalArg;toast('Cargando plugin… (Kontakt puede tardar unos segundos)',true);const err=await call('loadPlugin',id,x);
     if(err){toast(err,false,true);return}toast('Plugin cargado');E=await call('getState');renderStrips();renderZones();openSlot(id,'fuente');if(NATIVE)call('showEditor',id)},
   editor(x){call('showEditor',x)},
+  autoScan(){startScan(false)},
+  retryScan(){startScan(true)},
+  async addFolder(){const p=await call('addPluginFolder');if(p){toast('Carpeta agregada: '+p);startScan(false)}},
+  async removeFolder(x){await call('removePluginFolder',x);showDiag()},
+  diag(){showDiag()},
   async scan(){await call('openPluginScanner');pluginsCache=null;toast('Cuando termine el escaneo, cierra esa ventana y vuelve a elegir el sonido.')},
   async useInput(x){const l=+$('#inL').value,r=+$('#inR').value;await call('setInput',x,l,r);E=await call('getState');renderStrips();renderZones();openSlot(x,'fuente')},
   async clearSrc(x){await call('clearSource',x);E=await call('getState');renderStrips();renderZones();openSlot(x,'fuente')},
@@ -655,6 +666,25 @@ onNative('tick',d=>{
   const wb=$('#wBend'),wm=$('#wMod');if(wb){const h=wb.parentNode.clientHeight-10;wb.style.top=(h/2-bendVal*h/2)+'px'}if(wm){const h=wm.parentNode.clientHeight-10;wm.style.top=(h-modVal*h)+'px'}
 });
 
+/* ================= Buscador de plugins ================= */
+let scanning=false;
+function startScan(retry){if(scanning)return;scanning=true;toast('Buscando plugins VST3… no cierres la app',true);call('scanPlugins',!!retry);$$('#scanBox').forEach(b=>b.hidden=false)}
+onNative('scan',d=>{const pct=Math.round((d.progress||0)*100);$$('#scanBar').forEach(b=>b.style.width=pct+'%');const t=`Buscando… ${pct}% · ${d.current||''}`;$$('#scanTxt').forEach(e=>e.textContent=t);$('#toastTxt').textContent=t});
+onNative('scanDone',async d=>{scanning=false;pluginsCache=await call('listPlugins');$$('#scanBox').forEach(b=>b.hidden=true);
+  if(typeof d==='string'){toast(d,false,true);return}
+  const names=pluginsCache.map(p=>p.name.toLowerCase());const hasK=names.some(n=>n.includes('kontakt')),hasN=names.some(n=>n.includes('nexus'));
+  let msg=`Búsqueda terminada: ${pluginsCache.length} plugins en la lista.`;if(hasK||hasN)msg+=` Encontré ${[hasK?'Kontakt':'',hasN?'Nexus':''].filter(Boolean).join(' y ')}.`;
+  const warn=(!hasK||!hasN)||(d.failed&&d.failed.length)||(d.vst2&&d.vst2.length);toast(msg+(warn?' Revisa el diagnóstico.':''),false,!!warn&&!(hasK&&hasN));
+  if(modalKind==='slot')openSlot(modalArg,'fuente');if(modalKind==='settings'||warn)showDiag(d)});
+async function showDiag(d){d=d||await call('pluginDiagnostics');if(modalKind!=='settings'||modalTab!=='audio'){await openSettings('audio')}const box=$('#diagBox');if(!box)return;
+  const all=(d.folders||[]).flatMap(f=>f.files||[]).map(n=>n.toLowerCase());const kInFolders=all.some(n=>n.includes('kontakt')),nInFolders=all.some(n=>n.includes('nexus'));
+  box.innerHTML=`<h4>Diagnóstico</h4><table class="tbl"><tr><th>Carpeta donde busco</th><th>Archivos VST3</th><th></th></tr>${(d.folders||[]).map(f=>`<tr><td style="word-break:break-all">${esc(f.path)}</td><td class="m" style="white-space:normal">${f.count}${f.files&&f.files.length?' — '+esc(f.files.slice(0,12).join(', '))+(f.files.length>12?'…':''):''}</td><td class="r">${f.extra?`<button class="btn" data-act="removeFolder" data-x="${esc(f.path)}">Quitar</button>`:''}</td></tr>`).join('')||'<tr><td colspan="3">No encontré ninguna carpeta VST3 en este PC.</td></tr>'}</table>
+   ${(d.failed&&d.failed.length)?`<p class="note" style="color:#ffb3ad">No pude abrir: ${esc(d.failed.join(', '))}.</p>`:''}
+   ${(d.ignored&&d.ignored.length)?`<p class="note">Ignorados porque fallaron en una búsqueda anterior: ${esc(d.ignored.join(', '))}. <button class="btn" data-act="retryScan">Reintentar todos</button></p>`:''}
+   ${(d.vst2&&d.vst2.length)?`<p class="note" style="color:#ffd24a">Encontré versiones VST2 (.dll) que esta app no usa: ${esc(d.vst2.join(', '))}. Reinstala ese plugin marcando la opción <b>VST3</b>.</p>`:''}
+   ${!kInFolders?'<p class="note">No veo <b>Kontakt</b> en las carpetas VST3. Abre Native Access → Kontakt 7 → “Reparar” o revisa en Preferencias que la ubicación de VST3 sea C:\\Program Files\\Common Files\\VST3. Si lo tienes en otra carpeta, usa “Agregar carpeta de plugins”.</p>':''}
+   ${!nInFolders?'<p class="note">No veo <b>Nexus</b> en las carpetas VST3. Vuelve a ejecutar el instalador de reFX Nexus y marca <b>VST3</b>, o agrega la carpeta donde lo instalaste.</p>':''}`}
+
 /* ================= Arranque ================= */
 (async()=>{
   E=await call('getState');devInfo=await call('getDeviceInfo');
@@ -664,7 +694,9 @@ onNative('tick',d=>{
   $('#devName').textContent=(devInfo.name||'')+(devInfo.latencyMs?` · ${devInfo.latencyMs.toFixed(1)} ms`:'');$('#devName').title=(devInfo.type||'')+' · '+(devInfo.buffer||'')+' muestras';
   renderAll();buildKeys();sendMapped();sendAllFeedback();
   if(!NATIVE){const p=document.createElement('div');p.className='preview';p.textContent='Vista previa sin motor de audio';document.body.appendChild(p)}
-  if(LAYERS.every(id=>slotById(id).src==='none'))toast('Bienvenido. Empieza en Ajustes → Configurar audio, luego Escanear plugins, y toca “Elegir sonido” en una capa.',false);
+  pluginsCache=await call('listPlugins');
+  if(NATIVE&&!pluginsCache.length)startScan(false);
+  else if(LAYERS.every(id=>slotById(id).src==='none'))toast('Bienvenido. Empieza en Ajustes → Configurar audio y luego toca “Elegir sonido” en una capa.',false);
   window.__tev={get E(){return E},get U(){return U},setP,trig,onMidi,openSlot,openSettings};
   const ST=NATIVE&&window.__JUCE__.initialisationData&&window.__JUCE__.initialisationData.selftest;
   if(ST&&(Array.isArray(ST)?ST[0]:ST)){const r={ok:true,slots:E.slots.length,knobs:$$('.kn[data-t]').length,faders:$$('.fd[data-t]').length,buttons:$$('.hb[data-t]').length,device:devInfo.type+' / '+devInfo.name,plugins:(await call('listPlugins')).length,setParam:await call('setParam','l0.vol',.7)};

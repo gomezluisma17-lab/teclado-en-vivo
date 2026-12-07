@@ -34,6 +34,14 @@ private:
     void showEditor (const String& slotId);
     void closeEditor (const String& slotId);
 
+    // Buscador de plugins propio (en español, con progreso en la interfaz)
+    FileSearchPath pluginSearchPath();
+    void startPluginScan (bool retryIgnored);
+    void scanStep();
+    var pluginDiagnostics();
+    std::unique_ptr<PluginDirectoryScanner> scanner;
+    int scanTypesBefore = 0;
+
     AudioEngine& engine;
     ApplicationProperties& props;
     std::unique_ptr<WebBrowserComponent> browser;
