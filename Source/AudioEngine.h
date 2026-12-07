@@ -7,6 +7,28 @@ namespace tev
 {
 using namespace juce;
 
+/** Un bloque de la cadena de procesamiento: plugin VST3 de efecto o procesador nativo. */
+struct ChainNode
+{
+    enum class Kind { plugin, eq, comp, lim };
+    int id = 0; Kind kind = Kind::eq;
+    std::atomic<bool> bypass { false };
+    // plugin
+    std::unique_ptr<AudioPluginInstance> plugin; String pluginId, pluginName;
+    AudioBuffer<float> buf; MidiBuffer midi; int channels = 2;
+    // nativos
+    ParamEQ eq; CompNode comp; LimNode lim;
+
+    void prepare (double sr, int block)
+    {
+        if (plugin != nullptr) { plugin->setRateAndBufferSizeDetails (sr, block); plugin->prepareToPlay (sr, block);
+                                 channels = jmax (2, plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels()); }
+        buf.setSize (channels, block, false, true, true); midi.ensureSize (512);
+        eq.prepare (sr, block); comp.prepare (sr, block); lim.prepare (sr, block);
+    }
+    static String kindName (Kind k) { return k == Kind::plugin ? "plugin" : k == Kind::eq ? "eq" : k == Kind::comp ? "comp" : "lim"; }
+};
+
 /** Una ranura de sonido: capa, pad ambiental (drone) o bus de efectos. */
 struct Slot
 {
@@ -29,6 +51,9 @@ struct Slot
     int noteMap[128];
 
     StripParams p; StripDSP dsp;
+    std::vector<std::unique_ptr<ChainNode>> chain;   // inserciones en orden (capacidad reservada: no reserva memoria en audio)
+    // Curva de velocidad propia de la capa (después de la curva general)
+    std::atomic<bool> velCurveOn { false }; std::atomic<uint8_t> velLut[128]; var velPts;
     AudioBuffer<float> work; MidiBuffer midi;
     std::atomic<float> peakL { 0 }, peakR { 0 };
     int pluginChannels = 2;
@@ -67,10 +92,16 @@ public:
     var getDeviceInfo();
     var listPlugins();
     String loadPlugin (const String& slotId, const String& pluginIdentifier, const MemoryBlock* state = nullptr);
+    // Cadena de procesamiento por canal
+    var chainAdd (const String& slotId, const String& kind, const String& pluginIdentifier, int index, const MemoryBlock* state = nullptr);
+    void chainRemove (const String& slotId, int nodeId);
+    void chainMove (const String& slotId, int nodeId, int toIndex);
+    void chainClear (const String& slotId);
+    static constexpr int maxChain = 12;
     void setInputSource (const String& slotId, int inL, int inR);
     void clearSource (const String& slotId);
-    AudioPluginInstance* getPlugin (const String& slotId);
-    String getPluginName (const String& slotId);
+    AudioPluginInstance* getPlugin (const String& key);   // "l0" = fuente, "l0:3" = bloque 3 de su cadena
+    String getPluginName (const String& key);
     void uiNote (int note, int vel);
     void uiAllNotesOff();
     void panic();
@@ -86,7 +117,7 @@ public:
     int  getBeat() const { return lastBeat.load(); }
     bool isTransportRunning() const { return running.load(); }
 
-    std::function<void (const String& slotId)> onPluginRemoved; // para cerrar su ventana
+    std::function<void (const String& key)> onPluginRemoved; // para cerrar su ventana
 
 private:
     // ---- audio
@@ -98,6 +129,14 @@ private:
     void changeListenerCallback (ChangeBroadcaster*) override;
 
     void renderSlot (Slot& s, const float* const* in, int numIn, int n);
+    void runChain (Slot& s, AudioBuffer<float>& w, int n);
+    var velCurveVar (Slot& s, bool withLut);
+    ChainNode* findNode (Slot& s, int nodeId);
+    var chainToVar (Slot& s, bool withState);
+    void chainFromVar (Slot& s, const var& arr);
+    void defaultChain (Slot& s);
+    int nextNodeId = 1;
+    bool chainLoading = false;
     void buildLayerMidi (Slot& s, const MidiBuffer& src);
     void prepareSlot (Slot& s);
     void enableAllMidiInputs();
@@ -106,7 +145,7 @@ private:
     static void peak (Slot& s, int n);
 
     ApplicationProperties* props = nullptr;
-    OwnedArray<Slot> slots;   // l0..l5, drone, fxA, fxB
+    OwnedArray<Slot> slots;   // l0..l7, drone, fxA, fxB
     Slot master;
     AudioBuffer<float> masterBuf, sendABuf, sendBBuf, loopsBuf, clickBuf;
     StripParams loopsStrip; StripDSP loopsDsp; std::atomic<float> loopsPeak { 0 };

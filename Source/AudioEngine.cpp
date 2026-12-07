@@ -2,7 +2,7 @@
 
 namespace tev
 {
-static const char* kSlotIds[] = { "l0", "l1", "l2", "l3", "l4", "l5", "drone", "fxA", "fxB" };
+static const char* kSlotIds[] = { "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "drone", "fxA", "fxB" };
 
 AudioEngine::AudioEngine()
 {
@@ -16,10 +16,14 @@ AudioEngine::AudioEngine()
         s->midi.ensureSize (8192);
         if (s->kind == Slot::Kind::layer) { s->p.sendA = 0.2f; s->on = (s->id == "l0"); }
         if (s->kind == Slot::Kind::drone) { s->p.sendA = 0.5f; s->p.vol = 0.7f; }
-        if (s->kind == Slot::Kind::fx)    { s->p.vol = 0.6f; s->p.eqOn = true; s->p.hpf = 150.0f; }
+        if (s->kind == Slot::Kind::fx)    { s->p.vol = 0.6f; }
+        for (int i = 0; i < 128; ++i) s->velLut[i] = (uint8_t) i;
+        s->chain.reserve (maxChain + 2);
+        defaultChain (*s);
     }
     master.id = "master";
-    master.p.limOn = true; master.p.limCeil = -0.3f;
+    master.chain.reserve (maxChain + 2);
+    defaultChain (master);
     for (int i = 0; i < 8; ++i) loops.add (new LoopPlayer());
     loopsStrip.vol = 0.8f;
     droneTarget.ensureStorageAllocated (32); droneSounding.ensureStorageAllocated (32);
@@ -32,7 +36,171 @@ AudioEngine::~AudioEngine()
     deviceManager.removeChangeListener (this);
     knownPlugins.removeChangeListener (this);
     const SpinLock::ScopedLockType sl (lock);
-    for (auto* s : slots) s->plugin.reset();
+    for (auto* s : slots) { s->plugin.reset(); s->chain.clear(); }
+    master.chain.clear();
+}
+
+void AudioEngine::defaultChain (Slot& s)
+{
+    // Capas y pad: EQ, compresor y limitador (estos dos en bypass). FX: EQ con corte de graves. Master: EQ (bypass) y limitador.
+    auto add = [&] (ChainNode::Kind k, bool bypass)
+    {
+        auto n = std::make_unique<ChainNode>(); n->id = nextNodeId++; n->kind = k; n->bypass = bypass;
+        n->prepare (sampleRate, blockSize);
+        return n;
+    };
+    s.chain.clear();
+    if (s.kind == Slot::Kind::fx && &s != &master)
+    {
+        auto e = add (ChainNode::Kind::eq, false); e->eq.bands[0].on = true; e->eq.bands[0].freq = 150.0f; s.chain.push_back (std::move (e));
+        return;
+    }
+    s.chain.push_back (add (ChainNode::Kind::eq, false));
+    if (&s == &master) { auto l = add (ChainNode::Kind::lim, false); l->lim.ceil = -0.3f; s.chain.push_back (std::move (l)); return; }
+    s.chain.push_back (add (ChainNode::Kind::comp, true));
+    s.chain.push_back (add (ChainNode::Kind::lim, true));
+}
+
+ChainNode* AudioEngine::findNode (Slot& s, int nodeId)
+{
+    for (auto& n : s.chain) if (n->id == nodeId) return n.get();
+    return nullptr;
+}
+
+var AudioEngine::chainToVar (Slot& s, bool withState)
+{
+    Array<var> arr;
+    for (auto& n : s.chain)
+    {
+        auto* o = new DynamicObject();
+        o->setProperty ("id", n->id); o->setProperty ("kind", ChainNode::kindName (n->kind)); o->setProperty ("bypass", n->bypass.load());
+        switch (n->kind)
+        {
+            case ChainNode::Kind::plugin:
+                o->setProperty ("pluginId", n->pluginId); o->setProperty ("name", n->pluginName);
+                o->setProperty ("hasEditor", n->plugin != nullptr && n->plugin->hasEditor());
+                if (withState && n->plugin != nullptr) { MemoryBlock mb; n->plugin->getStateInformation (mb); o->setProperty ("state", mb.toBase64Encoding()); }
+                break;
+            case ChainNode::Kind::eq:   o->setProperty ("bands", n->eq.toVar()); break;
+            case ChainNode::Kind::comp: o->setProperty ("p", n->comp.toVar()); break;
+            case ChainNode::Kind::lim:  o->setProperty ("p", n->lim.toVar()); break;
+        }
+        arr.add (var (o));
+    }
+    return arr;
+}
+
+void AudioEngine::chainFromVar (Slot& s, const var& v)
+{
+    auto* arr = v.getArray(); if (arr == nullptr) return;
+    chainClear (s.id);
+    for (auto& nv : *arr)
+    {
+        const String kind = nv["kind"].toString();
+        MemoryBlock mb; if (kind == "plugin") mb.fromBase64Encoding (nv["state"].toString());
+        const var r = chainAdd (s.id, kind, nv["pluginId"].toString(), -1, mb.getSize() > 0 ? &mb : nullptr);
+        auto* n = findNode (s, (int) r["id"]); if (n == nullptr) continue;
+        n->bypass = (bool) nv["bypass"];
+        if (kind == "eq") n->eq.fromVar (nv["bands"]);
+        else if (kind == "comp") n->comp.fromVar (nv["p"]);
+        else if (kind == "lim") n->lim.fromVar (nv["p"]);
+    }
+}
+
+var AudioEngine::chainAdd (const String& slotId, const String& kind, const String& pluginIdentifier, int index, const MemoryBlock* state)
+{
+    auto* o = new DynamicObject(); var res (o);
+    auto* s = find (slotId); if (s == nullptr) { o->setProperty ("error", "Canal desconocido"); return res; }
+    if ((int) s->chain.size() >= maxChain) { o->setProperty ("error", "La cadena admite hasta " + String (maxChain) + " bloques"); return res; }
+    auto n = std::make_unique<ChainNode>();
+    n->kind = kind == "plugin" ? ChainNode::Kind::plugin : kind == "comp" ? ChainNode::Kind::comp : kind == "lim" ? ChainNode::Kind::lim : ChainNode::Kind::eq;
+    if (n->kind == ChainNode::Kind::plugin)
+    {
+        auto desc = knownPlugins.getTypeForIdentifierString (pluginIdentifier);
+        if (desc == nullptr) { o->setProperty ("error", "Ese plugin no está en la lista"); return res; }
+        String err;
+        auto inst = formatManager.createPluginInstance (*desc, sampleRate, blockSize, err);
+        if (inst == nullptr) { o->setProperty ("error", err.isNotEmpty() ? err : String ("No se pudo cargar el plugin")); return res; }
+        if (state != nullptr && state->getSize() > 0) inst->setStateInformation (state->getData(), (int) state->getSize());
+        configureBuses (*inst, false);
+        n->plugin = std::move (inst); n->pluginId = pluginIdentifier; n->pluginName = desc->name;
+    }
+    n->id = nextNodeId++;
+    n->prepare (sampleRate, blockSize);
+    const int id = n->id;
+    {
+        const SpinLock::ScopedLockType sl (lock);
+        const int at = index < 0 || index > (int) s->chain.size() ? (int) s->chain.size() : index;
+        s->chain.insert (s->chain.begin() + at, std::move (n));
+    }
+    if (! chainLoading) saveState();
+    o->setProperty ("id", id);
+    return res;
+}
+
+void AudioEngine::chainRemove (const String& slotId, int nodeId)
+{
+    auto* s = find (slotId); if (s == nullptr) return;
+    if (onPluginRemoved) onPluginRemoved (slotId + ":" + String (nodeId));
+    std::unique_ptr<ChainNode> old;
+    {
+        const SpinLock::ScopedLockType sl (lock);
+        for (auto it = s->chain.begin(); it != s->chain.end(); ++it)
+            if ((*it)->id == nodeId) { old = std::move (*it); s->chain.erase (it); break; }
+    }
+    if (old != nullptr && old->plugin != nullptr) old->plugin->releaseResources();
+    if (! chainLoading) saveState();
+}
+
+void AudioEngine::chainMove (const String& slotId, int nodeId, int toIndex)
+{
+    auto* s = find (slotId); if (s == nullptr) return;
+    const SpinLock::ScopedLockType sl (lock);
+    int from = -1;
+    for (int i = 0; i < (int) s->chain.size(); ++i) if (s->chain[(size_t) i]->id == nodeId) from = i;
+    if (from < 0) return;
+    toIndex = jlimit (0, (int) s->chain.size() - 1, toIndex);
+    if (from < toIndex) std::rotate (s->chain.begin() + from, s->chain.begin() + from + 1, s->chain.begin() + toIndex + 1);
+    else if (from > toIndex) std::rotate (s->chain.begin() + toIndex, s->chain.begin() + from, s->chain.begin() + from + 1);
+}
+
+void AudioEngine::chainClear (const String& slotId)
+{
+    auto* s = find (slotId); if (s == nullptr) return;
+    for (auto& n : s->chain) if (onPluginRemoved && n->plugin != nullptr) onPluginRemoved (slotId + ":" + String (n->id));
+    std::vector<std::unique_ptr<ChainNode>> old; old.reserve (maxChain + 2);
+    {
+        const SpinLock::ScopedLockType sl (lock);
+        for (auto& n : s->chain) old.push_back (std::move (n));
+        s->chain.clear();
+    }
+    for (auto& n : old) if (n->plugin != nullptr) n->plugin->releaseResources();
+}
+
+void AudioEngine::runChain (Slot& s, AudioBuffer<float>& w, int n)
+{
+    for (auto& node : s.chain)
+    {
+        if (node->bypass.load()) continue;
+        switch (node->kind)
+        {
+            case ChainNode::Kind::eq:   node->eq.process (w, n); break;
+            case ChainNode::Kind::comp: node->comp.process (w, n); break;
+            case ChainNode::Kind::lim:  node->lim.process (w, n); break;
+            case ChainNode::Kind::plugin:
+                if (node->plugin != nullptr && node->buf.getNumSamples() >= n)
+                {
+                    auto& b = node->buf;
+                    for (int c = 0; c < b.getNumChannels(); ++c) { if (c < 2) b.copyFrom (c, 0, w, c, 0, n); else b.clear (c, 0, n); }
+                    AudioBuffer<float> view (b.getArrayOfWritePointers(), b.getNumChannels(), n);
+                    node->midi.clear();
+                    node->plugin->processBlock (view, node->midi);
+                    w.copyFrom (0, 0, b, 0, 0, n);
+                    w.copyFrom (1, 0, b, node->plugin->getTotalNumOutputChannels() > 1 ? 1 : 0, 0, n);
+                }
+                break;
+        }
+    }
 }
 
 Slot* AudioEngine::find (const String& id)
@@ -60,19 +228,22 @@ void AudioEngine::initialise (ApplicationProperties& p)
     deviceManager.addAudioCallback (this);
 
     // Restaurar el estado del motor (plugins, entradas, canales)
+    chainLoading = true;
     const var st = JSON::parse (settings->getValue ("engine"));
     if (auto* o = st.getDynamicObject())
     {
         for (auto k : { "tr", "bpm", "beats", "quant", "clickVol", "clickOn", "clickOut", "loopsVol", "velInMin", "velInMax", "velOutMin", "velOutMax", "velFixed", "velGamma", "susInvert" })
             if (o->hasProperty (k)) setParam (k, o->getProperty (k));
         master.p.fromVar (o->getProperty ("master"));
+        if (o->hasProperty ("masterChain")) chainFromVar (master, o->getProperty ("masterChain"));
         if (auto* arr = o->getProperty ("slots").getArray())
             for (auto& sv : *arr)
             {
                 auto* s = find (sv["id"].toString()); if (s == nullptr) continue;
                 s->p.fromVar (sv["strip"]);
-                for (auto k : { "on", "lo", "hi", "oct", "semi", "outPair", "room", "dlyDiv", "dlyFb", "velLo", "velHi", "noSus", "midiCh" })
+                for (auto k : { "on", "lo", "hi", "oct", "semi", "outPair", "room", "dlyDiv", "dlyFb", "velLo", "velHi", "noSus", "midiCh", "velCurve" })
                     if (sv.hasProperty (k)) setParam (s->id + "." + k, sv[k]);
+                if (sv.hasProperty ("chain")) chainFromVar (*s, sv["chain"]);
                 const String src = sv["src"].toString();
                 if (src == "plugin" && sv["pluginId"].toString().isNotEmpty())
                 {
@@ -91,6 +262,7 @@ void AudioEngine::initialise (ApplicationProperties& p)
                 if (lv["path"].toString().isNotEmpty() && f.existsAsFile()) loadLoop (i, f);
             }
     }
+    chainLoading = false;
 }
 
 void AudioEngine::saveState()
@@ -108,6 +280,7 @@ void AudioEngine::saveState()
     o->setProperty ("velOutMax", velOutMax.load()); o->setProperty ("velFixed", velFixed.load()); o->setProperty ("velGamma", velGamma.load());
     o->setProperty ("susInvert", susInvert.load());
     o->setProperty ("master", master.p.toVar());
+    o->setProperty ("masterChain", chainToVar (master, true));
     Array<var> arr;
     for (auto* s : slots)
     {
@@ -126,6 +299,8 @@ void AudioEngine::saveState()
         so->setProperty ("velLo", s->velLo.load()); so->setProperty ("velHi", s->velHi.load()); so->setProperty ("noSus", s->noSus.load()); so->setProperty ("midiCh", s->midiCh.load());
         so->setProperty ("room", s->roomSize.load()); so->setProperty ("dlyDiv", s->delay.division.load()); so->setProperty ("dlyFb", s->delay.feedback.load());
         so->setProperty ("strip", s->p.toVar());
+        so->setProperty ("chain", chainToVar (*s, true));
+        so->setProperty ("velCurve", velCurveVar (*s, true));
         arr.add (var (so));
     }
     o->setProperty ("slots", arr);
@@ -204,6 +379,7 @@ void AudioEngine::prepareSlot (Slot& s)
         s.pluginChannels = jmax (2, s.plugin->getTotalNumInputChannels(), s.plugin->getTotalNumOutputChannels());
     }
     s.work.setSize (jmax (2, s.pluginChannels), blockSize, false, true, true);
+    for (auto& node : s.chain) node->prepare (sampleRate, blockSize);
     s.reverb.prepare ({ sampleRate, (uint32) blockSize, 2 }); s.reverb.reset();
     s.delay.prepare (sampleRate);
 }
@@ -218,13 +394,19 @@ void AudioEngine::audioDeviceAboutToStart (AudioIODevice* d)
     filtered.ensureSize (8192);
     for (auto* s : slots) prepareSlot (*s);
     master.dsp.prepare (sampleRate, blockSize);
+    for (auto& node : master.chain) node->prepare (sampleRate, blockSize);
     loopsDsp.prepare (sampleRate, blockSize);
 }
 
 void AudioEngine::audioDeviceStopped()
 {
     const SpinLock::ScopedLockType sl (lock);
-    for (auto* s : slots) if (s->plugin != nullptr) s->plugin->releaseResources();
+    for (auto* s : slots)
+    {
+        if (s->plugin != nullptr) s->plugin->releaseResources();
+        for (auto& node : s->chain) if (node->plugin != nullptr) node->plugin->releaseResources();
+    }
+    for (auto& node : master.chain) if (node->plugin != nullptr) node->plugin->releaseResources();
 }
 
 void AudioEngine::handleIncomingMidiMessage (MidiInput*, const MidiMessage& m)
@@ -260,7 +442,8 @@ void AudioEngine::buildLayerMidi (Slot& s, const MidiBuffer& src)
         {
             const int nIn = m.getNoteNumber();
             if (! on || nIn < lo || nIn > hi) continue;
-            const int vel = shapeVelocity (m.getVelocity());
+            int vel = shapeVelocity (m.getVelocity());
+            if (s.velCurveOn.load()) vel = jlimit (1, 127, (int) s.velLut[vel].load());
             if (vel < vLo || vel > vHi) continue;
             const int nOut = nIn + off; if (nOut < 0 || nOut > 127) continue;
             if (s.noteMap[nIn] >= 0) s.midi.addEvent (MidiMessage::noteOff (1, s.noteMap[nIn]), pos);
@@ -394,6 +577,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         for (int c = 0; c < jmin (numIn, 64); ++c) inPtrs[c] = in[c] != nullptr ? in[c] + done : nullptr;
 
         // Capas y drone
+        bool anySolo = false;
+        for (auto* s : slots) if (s->kind != Slot::Kind::fx && s->p.solo.load()) anySolo = true;
         for (auto* s : slots)
         {
             if (s->kind == Slot::Kind::fx) continue;
@@ -416,8 +601,11 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
                 s->midi.addEvent (MidiMessage::allSoundOff (1), 0);
                 std::fill (std::begin (s->noteMap), std::end (s->noteMap), -1);
             }
+            if (s->src == Slot::Src::none) continue;   // capa vacía: no gasta CPU
             renderSlot (*s, inPtrs, jmin (numIn, 64), n);
-            s->dsp.process (s->work, n, s->p);
+            s->dsp.pre (s->work, n, s->p);
+            runChain (*s, s->work, n);
+            s->dsp.post (s->work, n, s->p, s->p.mute.load() || (anySolo && ! s->p.solo.load()));
             peak (*s, n);
             const int op = s->outPair.load();
             if (op >= 0 && 2 * op + 1 < numOut)
@@ -439,7 +627,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
             s->work.copyFrom (0, 0, src, 0, 0, n); s->work.copyFrom (1, 0, src, 1, 0, n);
             s->midi.clear();
             renderSlot (*s, inPtrs, 0, n);
-            s->dsp.process (s->work, n, s->p);
+            s->dsp.pre (s->work, n, s->p);
+            runChain (*s, s->work, n);
+            s->dsp.post (s->work, n, s->p, s->p.mute.load());
             peak (*s, n);
             mixInto (masterBuf, s->work, n);
         }
@@ -484,12 +674,14 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
                 L->pos += ratio;
             }
         }
-        loopsDsp.process (loopsBuf, n, loopsStrip);
+        loopsDsp.pre (loopsBuf, n, loopsStrip); loopsDsp.post (loopsBuf, n, loopsStrip, loopsStrip.mute.load());
         { const float m = loopsBuf.getMagnitude (0, n); if (m > loopsPeak.load()) loopsPeak = m; }
         mixInto (masterBuf, loopsBuf, n);
 
         // Master
-        master.dsp.process (masterBuf, n, master.p);
+        master.dsp.pre (masterBuf, n, master.p);
+        runChain (master, masterBuf, n);
+        master.dsp.post (masterBuf, n, master.p, master.p.mute.load());
         { const float l = masterBuf.getMagnitude (0, 0, n), r = masterBuf.getMagnitude (1, 0, n); if (l > masterPeakL.load()) masterPeakL = l; if (r > masterPeakR.load()) masterPeakR = r; }
         const int mp = jmax (0, master.outPair.load());
         if (2 * mp + 1 < numOut)
@@ -545,6 +737,30 @@ bool AudioEngine::setParam (const String& path, const var& v)
     auto* s = find (path.upToFirstOccurrenceOf (".", false, false));
     if (s == nullptr) return false;
     const String f = path.fromFirstOccurrenceOf (".", false, false);
+    if (f.startsWithChar ('n') && f.containsChar ('.') && f.substring (1, 2).containsOnly ("0123456789"))
+    {
+        // Parámetro de un bloque de la cadena: "n<id>.<clave>"
+        auto* node = findNode (*s, f.substring (1).upToFirstOccurrenceOf (".", false, false).getIntValue());
+        if (node == nullptr) return false;
+        const String k = f.fromFirstOccurrenceOf (".", false, false);
+        if (k == "bypass") { node->bypass = (bool) v; return true; }
+        switch (node->kind)
+        {
+            case ChainNode::Kind::eq:   return node->eq.setParam (k, v);
+            case ChainNode::Kind::comp: return node->comp.setParam (k, v);
+            case ChainNode::Kind::lim:  return node->lim.setParam (k, v);
+            default: return false;
+        }
+    }
+    if (f == "velCurve")
+    {
+        // { on, pts: [[x,y]...], lut: [128 valores] }
+        s->velCurveOn = (bool) v["on"];
+        s->velPts = v["pts"];
+        if (auto* lut = v["lut"].getArray(); lut != nullptr && lut->size() >= 128)
+            for (int i = 0; i < 128; ++i) s->velLut[i] = (uint8_t) jlimit (1, 127, (int) lut->getReference (i));
+        return true;
+    }
     if (auto* fp = s->p.f (f)) { fp->store ((float) (double) v); return true; }
     if (auto* bp = s->p.b (f)) { bp->store ((bool) v); return true; }
     if (f == "on")      { s->on = (bool) v; return true; }
@@ -575,7 +791,7 @@ var AudioEngine::getState()
     o->setProperty ("velInMin", velInMin.load()); o->setProperty ("velInMax", velInMax.load()); o->setProperty ("velOutMin", velOutMin.load());
     o->setProperty ("velOutMax", velOutMax.load()); o->setProperty ("velFixed", velFixed.load()); o->setProperty ("velGamma", velGamma.load());
     o->setProperty ("susInvert", susInvert.load());
-    auto slotVar = [] (Slot& s)
+    auto slotVar = [this] (Slot& s)
     {
         auto* so = new DynamicObject();
         so->setProperty ("id", s.id);
@@ -588,6 +804,8 @@ var AudioEngine::getState()
         so->setProperty ("velLo", s.velLo.load()); so->setProperty ("velHi", s.velHi.load()); so->setProperty ("noSus", s.noSus.load()); so->setProperty ("midiCh", s.midiCh.load());
         so->setProperty ("room", s.roomSize.load()); so->setProperty ("dlyDiv", s.delay.division.load()); so->setProperty ("dlyFb", s.delay.feedback.load());
         so->setProperty ("strip", s.p.toVar());
+        so->setProperty ("chain", chainToVar (s, false));
+        so->setProperty ("velCurve", velCurveVar (s, false));
         return var (so);
     };
     Array<var> arr; for (auto* s : slots) arr.add (slotVar (*s));
@@ -664,7 +882,7 @@ String AudioEngine::loadPlugin (const String& slotId, const String& identifier, 
         std::fill (std::begin (s->noteMap), std::end (s->noteMap), -1);
     }
     if (old != nullptr) old->releaseResources();
-    saveState();
+    if (! chainLoading) saveState();
     return {};
 }
 
@@ -675,7 +893,7 @@ void AudioEngine::setInputSource (const String& slotId, int inL, int inR)
     std::unique_ptr<AudioPluginInstance> old;
     { const SpinLock::ScopedLockType sl (lock); old = std::move (s->plugin); s->src = Slot::Src::input; s->pluginName = {}; s->pluginId = {}; s->inL = inL; s->inR = inR; s->pluginChannels = 2; }
     if (old != nullptr) old->releaseResources();
-    saveState();
+    if (! chainLoading) saveState();
 }
 
 void AudioEngine::clearSource (const String& slotId)
@@ -685,11 +903,31 @@ void AudioEngine::clearSource (const String& slotId)
     std::unique_ptr<AudioPluginInstance> old;
     { const SpinLock::ScopedLockType sl (lock); old = std::move (s->plugin); s->src = Slot::Src::none; s->pluginName = {}; s->pluginId = {}; s->pluginChannels = 2; }
     if (old != nullptr) old->releaseResources();
-    saveState();
+    if (! chainLoading) saveState();
 }
 
-AudioPluginInstance* AudioEngine::getPlugin (const String& slotId) { auto* s = find (slotId); return s != nullptr ? s->plugin.get() : nullptr; }
-String AudioEngine::getPluginName (const String& slotId) { auto* s = find (slotId); return s != nullptr ? s->pluginName : String(); }
+AudioPluginInstance* AudioEngine::getPlugin (const String& key)
+{
+    auto* s = find (key.upToFirstOccurrenceOf (":", false, false)); if (s == nullptr) return nullptr;
+    if (! key.containsChar (':')) return s->plugin.get();
+    auto* n = findNode (*s, key.fromFirstOccurrenceOf (":", false, false).getIntValue());
+    return n != nullptr ? n->plugin.get() : nullptr;
+}
+String AudioEngine::getPluginName (const String& key)
+{
+    auto* s = find (key.upToFirstOccurrenceOf (":", false, false)); if (s == nullptr) return {};
+    if (! key.containsChar (':')) return s->pluginName;
+    auto* n = findNode (*s, key.fromFirstOccurrenceOf (":", false, false).getIntValue());
+    return n != nullptr ? n->pluginName : String();
+}
+
+var AudioEngine::velCurveVar (Slot& s, bool withLut)
+{
+    auto* o = new DynamicObject();
+    o->setProperty ("on", s.velCurveOn.load()); o->setProperty ("pts", s.velPts);
+    if (withLut) { Array<var> lut; for (int i = 0; i < 128; ++i) lut.add ((int) s.velLut[i].load()); o->setProperty ("lut", lut); }
+    return var (o);
+}
 
 void AudioEngine::uiNote (int note, int vel)
 {
@@ -756,7 +994,7 @@ String AudioEngine::loadLoop (int index, const File& file)
         L->name = file.getFileNameWithoutExtension();
     }
     loopPaths.set (index, file.getFullPathName());
-    saveState();
+    if (! chainLoading) saveState();
     return {};
 }
 
@@ -785,6 +1023,11 @@ var AudioEngine::getMeters()
     auto* o = new DynamicObject();
     for (auto* s : slots) o->setProperty (s->id, Array<var> { s->peakL.exchange (0.0f), s->peakR.exchange (0.0f) });
     o->setProperty ("master", Array<var> { masterPeakL.exchange (0.0f), masterPeakR.exchange (0.0f) });
+    auto* gr = new DynamicObject();
+    auto addGr = [gr] (Slot& s) { for (auto& nd : s.chain) if (nd->kind == ChainNode::Kind::comp) gr->setProperty (s.id + ":" + String (nd->id), nd->comp.grDb.exchange (0.0f)); };
+    for (auto* s : slots) addGr (*s);
+    addGr (master);
+    o->setProperty ("gr", var (gr));
     o->setProperty ("loops", loopsPeak.exchange (0.0f));
     o->setProperty ("beat", running.load() ? lastBeat.load() : -1);
     Array<var> lp; for (auto* L : loops) lp.add (L->playing.load() ? 2 : L->pendingStart.load() ? 1 : 0);

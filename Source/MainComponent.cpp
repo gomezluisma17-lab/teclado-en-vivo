@@ -100,6 +100,13 @@ WebBrowserComponent::Options MainComponent::makeOptions()
         done (count);
     });
     fn ("loadPlugin",    [this] (const Args& a, Fn done) { done (a.size() >= 2 ? engine.loadPlugin (a[0].toString(), a[1].toString()) : String ("Faltan datos")); });
+    fn ("chainAdd",      [this] (const Args& a, Fn done)
+    {
+        // (canal, tipo, idPlugin, posición)
+        done (a.size() >= 2 ? engine.chainAdd (a[0].toString(), a[1].toString(), a.size() > 2 ? a[2].toString() : String(), a.size() > 3 ? (int) a[3] : -1) : var());
+    });
+    fn ("chainRemove",   [this] (const Args& a, Fn done) { if (a.size() >= 2) engine.chainRemove (a[0].toString(), (int) a[1]); done (true); });
+    fn ("chainMove",     [this] (const Args& a, Fn done) { if (a.size() >= 3) engine.chainMove (a[0].toString(), (int) a[1], (int) a[2]); done (true); });
     fn ("setInput",      [this] (const Args& a, Fn done) { if (a.size() >= 3) engine.setInputSource (a[0].toString(), (int) a[1], (int) a[2]); done (true); });
     fn ("clearSource",   [this] (const Args& a, Fn done) { if (a.size() >= 1) engine.clearSource (a[0].toString()); done (true); });
     fn ("showEditor",    [this] (const Args& a, Fn done) { if (a.size() >= 1) showEditor (a[0].toString()); done (true); });
@@ -227,11 +234,12 @@ void MainComponent::showEditor (const String& slotId)
     if (auto it = pluginWindows.find (slotId); it != pluginWindows.end()) { it->second->toFront (true); return; }
     auto* plug = engine.getPlugin (slotId);
     if (plug == nullptr) return;
-    const String names[] = { "l0","l1","l2","l3","l4","l5" };
+    const String sid = slotId.upToFirstOccurrenceOf (":", false, false);
     String title = engine.getPluginName (slotId);
-    for (int i = 0; i < 6; ++i) if (slotId == names[i]) title = "Capa " + String (i + 1) + " — " + title;
-    if (slotId == "drone") title = "Pad ambiental — " + title;
-    if (slotId.startsWith ("fx")) title = "FX " + slotId.getLastCharacters (1) + " — " + title;
+    if (sid.startsWithChar ('l') && sid.length() == 2) title = "Capa " + String (sid.getTrailingIntValue() + 1) + " — " + title;
+    if (sid == "drone") title = "Pad atmosférico — " + title;
+    if (sid == "master") title = "Master — " + title;
+    if (sid.startsWith ("fx")) title = "FX " + sid.getLastCharacters (1) + " — " + title;
     pluginWindows[slotId] = std::make_unique<PluginWindow> (*plug, title, [this, slotId]
     {
         MessageManager::callAsync ([this, slotId] { closeEditor (slotId); });
