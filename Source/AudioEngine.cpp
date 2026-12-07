@@ -625,9 +625,22 @@ String AudioEngine::getPluginName (const String& slotId) { auto* s = find (slotI
 
 void AudioEngine::uiNote (int note, int vel)
 {
-    auto m = vel > 0 ? MidiMessage::noteOn (1, jlimit (0, 127, note), (uint8) jlimit (1, 127, vel)) : MidiMessage::noteOff (1, jlimit (0, 127, note));
+    note = jlimit (0, 127, note);
+    auto m = vel > 0 ? MidiMessage::noteOn (1, note, (uint8) jlimit (1, 127, vel)) : MidiMessage::noteOff (1, note);
     m.setTimeStamp (Time::getMillisecondCounterHiRes() * 0.001);
     collector.addMessageToQueue (m);
+    if (vel > 0) uiHeld.insert (note); else uiHeld.erase (note);
+}
+
+void AudioEngine::uiAllNotesOff()
+{
+    for (auto n : uiHeld)
+    {
+        auto m = MidiMessage::noteOff (1, n);
+        m.setTimeStamp (Time::getMillisecondCounterHiRes() * 0.001);
+        collector.addMessageToQueue (m);
+    }
+    uiHeld.clear();
 }
 
 void AudioEngine::panic() { panicFlag = true; const SpinLock::ScopedLockType dl (droneLock); droneTarget.clear(); droneDirty = true; }

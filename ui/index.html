@@ -101,7 +101,7 @@ button{cursor:pointer;touch-action:manipulation}
 <section class="lower">
   <div class="panel brand">
     <div class="bl">
-      <div class="logo"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="7" fill="#1d1f24"/><rect x="6.5" y="6.5" width="5.2" height="17" rx="1" fill="#f2f3f5"/><rect x="12.4" y="6.5" width="5.2" height="17" rx="1" fill="#f2f3f5"/><rect x="18.3" y="6.5" width="5.2" height="17" rx="1" fill="#f2f3f5"/><rect x="10.1" y="6.5" width="3.6" height="10.5" rx=".8" fill="#9be15d" stroke="#0a0b0d" stroke-width=".7"/><rect x="16.2" y="6.5" width="3.6" height="10.5" rx=".8" fill="#9be15d" stroke="#0a0b0d" stroke-width=".7"/></svg><div><b>Selah <span style="color:#9be15d">Keys</span></b><small id="ver">Rack de directo · v2.1.0</small></div></div>
+      <div class="logo"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="7" fill="#1d1f24"/><rect x="6.5" y="6.5" width="5.2" height="17" rx="1" fill="#f2f3f5"/><rect x="12.4" y="6.5" width="5.2" height="17" rx="1" fill="#f2f3f5"/><rect x="18.3" y="6.5" width="5.2" height="17" rx="1" fill="#f2f3f5"/><rect x="10.1" y="6.5" width="3.6" height="10.5" rx=".8" fill="#9be15d" stroke="#0a0b0d" stroke-width=".7"/><rect x="16.2" y="6.5" width="3.6" height="10.5" rx=".8" fill="#9be15d" stroke="#0a0b0d" stroke-width=".7"/></svg><div><b>Selah <span style="color:#9be15d">Keys</span></b><small id="ver">Rack de directo · v2.1.1</small></div></div>
       <div class="stat"><span class="led" id="midiLed"></span><span id="devName" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">Audio…</span><span class="beats" id="beats" style="display:flex;gap:3px;margin-left:auto"></span></div>
       <div class="bctl" id="bctl"></div>
     </div>
@@ -330,7 +330,7 @@ function buildActions(){for(const k in ACTIONS)delete ACTIONS[k];
   AC('partPrev','Parte anterior',()=>selectPart(Math.max(0,U.cur.part-1)));
   AC('partNext','Parte siguiente',()=>selectPart(Math.min(curSong().parts.length-1,U.cur.part+1)));
   for(let i=0;i<8;i++)AC('part'+i,'Parte '+(i+1),()=>{if(i<curSong().parts.length)selectPart(i)},()=>U.cur.part===i);
-  AC('panic','Pánico',()=>{call('panic');held.clear();renderKeysHeld();U.drone.key=-1;refreshButtons()});
+  AC('panic','Pánico',()=>{releaseUiNotes();call('panic');held.clear();renderKeysHeld();U.drone.key=-1;refreshButtons()});
   AC('tap','Tap tempo',tap);
   AC('trUp','Transponer +1',()=>setTr(E.tr+1));AC('trDown','Transponer −1',()=>setTr(E.tr-1));
 }
@@ -635,9 +635,14 @@ document.addEventListener('input',e=>{const t=e.target;if(t.dataset.chg==='loopV
 /* Teclado en pantalla y del PC */
 const ptr=new Map();
 $('#keys').addEventListener('pointerdown',e=>{const k=e.target.closest('.k');if(!k)return;e.preventDefault();const r=k.getBoundingClientRect();
-  const n=+k.dataset.n,vel=Math.round(45+80*clamp((e.clientY-r.top)/r.height,0,1));ptr.set(e.pointerId,n);playNote(n,vel)});
+  if(ptr.has(e.pointerId))pUp(e); // un "soltar" perdido: suelta la nota anterior primero
+  const n=+k.dataset.n,vel=Math.round(45+80*clamp((e.clientY-r.top)/r.height,0,1));ptr.set(e.pointerId,n);
+  try{$('#keys').setPointerCapture(e.pointerId)}catch(_){}playNote(n,vel)});
 const pUp=e=>{const n=ptr.get(e.pointerId);if(n==null)return;ptr.delete(e.pointerId);playNote(n,0)};
-addEventListener('pointerup',pUp);addEventListener('pointercancel',pUp);
+addEventListener('pointerup',pUp);addEventListener('pointercancel',pUp);$('#keys').addEventListener('lostpointercapture',pUp);
+/* Si la ventana pierde el foco (por ejemplo al abrirse la ventana de Kontakt), suelta todo lo tocado en pantalla o con el teclado del PC */
+function releaseUiNotes(){ptr.forEach(n=>playNote(n,0));ptr.clear();for(const k in pcHeld){playNote(pcHeld[k],0);delete pcHeld[k]}call('uiAllOff')}
+addEventListener('blur',releaseUiNotes);document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseUiNotes()});
 function playNote(n,vel){if(rangeLearn&&vel>0){zoneLearn(n);return}call('note',n,vel);if(vel>0)held.add(n);else held.delete(n);renderKeysHeld()}
 function zoneLearn(n){if(rangeLearn.first==null){rangeLearn.first=n;toast(`${slotLabel(rangeLearn.id)}: ahora la nota más aguda (la grave fue ${noteName(n)})`,true);return}
   const id=rangeLearn.id;setP(id+'.lo',Math.min(rangeLearn.first,n));setP(id+'.hi',Math.max(rangeLearn.first,n));rangeLearn=null;$('#toast').hidden=true;renderZones();openSlot(id,'teclado')}

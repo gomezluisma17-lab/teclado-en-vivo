@@ -69,6 +69,7 @@ public:
     AudioPluginInstance* getPlugin (const String& slotId);
     String getPluginName (const String& slotId);
     void uiNote (int note, int vel);
+    void uiAllNotesOff();
     void panic();
     void setDroneNotes (const Array<int>& notes);
     void setMappedControls (const var& list);
@@ -120,6 +121,7 @@ private:
     MidiBuffer incoming, filtered;
     StringArray loopPaths { "", "", "", "", "", "", "", "" };
     std::atomic<bool> panicFlag { false };
+    std::set<int> uiHeld; // notas tocadas desde la pantalla (hilo de mensajes)
 
     // Drone
     SpinLock droneLock; Array<int> droneTarget, droneSounding; bool droneDirty = false;

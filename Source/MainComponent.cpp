@@ -106,7 +106,8 @@ WebBrowserComponent::Options MainComponent::makeOptions()
     fn ("openAudioSettings", [this] (const Args&, Fn done) { showAudioSettings(); done (true); });
     fn ("openPluginScanner", [this] (const Args&, Fn done) { showPluginScanner(); done (true); });
     fn ("note",          [this] (const Args& a, Fn done) { if (a.size() >= 2) engine.uiNote ((int) a[0], (int) a[1]); done (true); });
-    fn ("panic",         [this] (const Args&, Fn done) { engine.panic(); done (true); });
+    fn ("panic",         [this] (const Args&, Fn done) { engine.uiAllNotesOff(); engine.panic(); done (true); });
+    fn ("uiAllOff",      [this] (const Args&, Fn done) { engine.uiAllNotesOff(); done (true); });
     fn ("drone",         [this] (const Args& a, Fn done)
     {
         Array<int> notes; if (a.size() >= 1) if (auto* arr = a[0].getArray()) for (auto& v : *arr) notes.add ((int) v);
