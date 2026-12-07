@@ -1,4 +1,4 @@
-// Teclado en Vivo — motor de audio nativo (ASIO/WASAPI, VST3, capas, buses FX, loops, metrónomo)
+// Selah Keys — motor de audio nativo (ASIO/WASAPI, VST3, capas, buses FX, loops, metrónomo)
 #pragma once
 #include "Strip.h"
 #include <set>

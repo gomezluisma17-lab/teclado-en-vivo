@@ -1,5 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="96" fill="#0b0d12"/>
-<g transform="translate(56 150)"><rect width="400" height="212" rx="18" fill="#f2f3f6"/>
-<g fill="#0b0d12"><rect x="57" y="0" width="30" height="128" rx="5"/><rect x="113" y="0" width="30" height="128" rx="5"/><rect x="226" y="0" width="30" height="128" rx="5"/><rect x="282" y="0" width="30" height="128" rx="5"/><rect x="338" y="0" width="30" height="128" rx="5"/></g>
-<g stroke="#9aa0ad" stroke-width="3"><path d="M57 128V212M114 128V212M171 128V212M228 128V212M285 128V212M342 128V212"/></g></g>
-<circle cx="408" cy="104" r="30" fill="#ff6a3d"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1f24"/><stop offset="1" stop-color="#0a0b0d"/></linearGradient>
+    <linearGradient id="acc" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c8f77f"/><stop offset="1" stop-color="#6cc93c"/></linearGradient>
+    <linearGradient id="wk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#d6d8de"/></linearGradient>
+    <filter id="glow" x="-60%" y="-30%" width="220%" height="160%"><feGaussianBlur stdDeviation="12"/></filter>
+    <clipPath id="kb"><rect x="116" y="128" width="280" height="256" rx="22"/></clipPath>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <rect x="3" y="3" width="506" height="506" rx="113" fill="none" stroke="#ffffff" stroke-opacity=".08" stroke-width="6"/>
+  <g clip-path="url(#kb)">
+    <g fill="url(#wk)">
+      <rect x="116" y="100" width="87" height="284" rx="14"/>
+      <rect x="212.5" y="100" width="87" height="284" rx="14"/>
+      <rect x="309" y="100" width="87" height="284" rx="14"/>
+    </g>
+    <g fill="#9be15d" opacity=".6" filter="url(#glow)">
+      <rect x="180" y="110" width="56" height="168" rx="12"/>
+      <rect x="276" y="110" width="56" height="168" rx="12"/>
+    </g>
+    <g fill="url(#acc)" stroke="#0a0b0d" stroke-width="9">
+      <rect x="180" y="100" width="56" height="178" rx="13"/>
+      <rect x="276" y="100" width="56" height="178" rx="13"/>
+    </g>
+  </g>
+</svg>

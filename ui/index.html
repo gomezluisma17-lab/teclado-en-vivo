@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Teclado en Vivo</title>
+<title>Selah Keys</title>
 <style>
 /* VOICE: rack de directo para teclista de alabanza, sobrio y profesional
    IDEA: la consola de un concierto de MainStage: una sola pantalla, nada que navegar en pleno culto
@@ -101,7 +101,7 @@ button{cursor:pointer;touch-action:manipulation}
 <section class="lower">
   <div class="panel brand">
     <div class="bl">
-      <div class="logo"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13.5" fill="none" stroke="#e9e9ea" stroke-width="1.5"/><path d="M8 18h3v-6h2v6h4v-6h2v6h3" fill="none" stroke="#e9e9ea" stroke-width="1.5"/></svg><div><b>Teclado en Vivo</b><small id="ver">Rack de directo · v2.0.1</small></div></div>
+      <div class="logo"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="7" fill="#1d1f24"/><rect x="6.5" y="6.5" width="5.2" height="17" rx="1" fill="#f2f3f5"/><rect x="12.4" y="6.5" width="5.2" height="17" rx="1" fill="#f2f3f5"/><rect x="18.3" y="6.5" width="5.2" height="17" rx="1" fill="#f2f3f5"/><rect x="10.1" y="6.5" width="3.6" height="10.5" rx=".8" fill="#9be15d" stroke="#0a0b0d" stroke-width=".7"/><rect x="16.2" y="6.5" width="3.6" height="10.5" rx=".8" fill="#9be15d" stroke="#0a0b0d" stroke-width=".7"/></svg><div><b>Selah <span style="color:#9be15d">Keys</span></b><small id="ver">Rack de directo · v2.1.0</small></div></div>
       <div class="stat"><span class="led" id="midiLed"></span><span id="devName" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">Audio…</span><span class="beats" id="beats" style="display:flex;gap:3px;margin-left:auto"></span></div>
       <div class="bctl" id="bctl"></div>
     </div>
@@ -610,7 +610,7 @@ const H={
   toggleFixed(){U.fixedMap=!U.fixedMap;sendMapped();saveUi();openSettings('midi')},
   copyMap(){const fx=fixedMap();const txt=Object.keys(fx).map(id=>`${labelOf(id)}\t${fx[id].t==='n'?'Nota':'CC'}\t${fx[id].num}\tcanal 16`).join('\n');navigator.clipboard.writeText(txt).then(()=>toast('Mapa copiado: pégalo en una hoja o en tus notas'),()=>toast('No se pudo copiar',false,true))},
   unmap(x){delete U.maps[x];markMapped();sendMapped();saveUi();openSettings('midi')},
-  async export(){const ok=await call('exportFile',JSON.stringify({app:'teclado-en-vivo',v:2,ui:U},null,1));if(ok===true)toast('Configuración guardada')},
+  async export(){const ok=await call('exportFile',JSON.stringify({app:'selah-keys',v:2,ui:U},null,1));if(ok===true)toast('Configuración guardada')},
   async import(){const txt=await call('importFile');if(!txt)return;try{const d=JSON.parse(txt);if(!d.ui||!Array.isArray(d.ui.songs))throw 0;U=Object.assign(clone(DEF_UI),d.ui);saveUi();sendMapped();renderAll();openSettings('respaldo');toast('Configuración importada')}catch(e){toast('Ese archivo no es una configuración válida',false,true)}},
   resetUi(x,t){if(t.dataset.arm!=='1'){t.dataset.arm='1';t.textContent='¿Seguro? Pulsa otra vez';return}U=clone(DEF_UI);saveUi();sendMapped();renderAll();closeModal()},
 };

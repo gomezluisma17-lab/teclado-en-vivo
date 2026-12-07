@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(TecladoEnVivo VERSION 2.0.1 LANGUAGES C CXX)
+project(TecladoEnVivo VERSION 2.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -24,9 +24,9 @@ if(WIN32)
 endif()
 
 juce_add_gui_app(TecladoEnVivo
-    PRODUCT_NAME "Teclado en Vivo"
+    PRODUCT_NAME "Selah Keys"
     COMPANY_NAME "Luis"
-    BUNDLE_ID "org.esenciaband.tecladoenvivo"
+    BUNDLE_ID "org.esenciaband.selahkeys"
     VERSION ${PROJECT_VERSION}
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon-512.png"
     NEEDS_WEB_BROWSER TRUE

@@ -140,7 +140,7 @@ WebBrowserComponent::Options MainComponent::makeOptions()
     fn ("exportFile",    [this] (const Args& a, Fn done)
     {
         const String text = a.size() >= 1 ? a[0].toString() : String();
-        chooser = std::make_unique<FileChooser> ("Guardar configuración", File::getSpecialLocation (File::userDocumentsDirectory).getChildFile ("teclado-en-vivo.json"), "*.json");
+        chooser = std::make_unique<FileChooser> ("Guardar configuración", File::getSpecialLocation (File::userDocumentsDirectory).getChildFile ("selah-keys.json"), "*.json");
         chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::warnAboutOverwriting,
                               [text, done] (const FileChooser& fc) { const File f = fc.getResult(); done (f != File() && f.replaceWithText (text)); });
     });

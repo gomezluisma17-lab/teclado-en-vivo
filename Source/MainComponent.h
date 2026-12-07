@@ -1,4 +1,4 @@
-// Teclado en Vivo — ventana principal: interfaz web (WebView2) + puente con el motor nativo
+// Selah Keys — ventana principal: interfaz web (WebView2) + puente con el motor nativo
 #pragma once
 #include "AudioEngine.h"
 #include <juce_gui_extra/juce_gui_extra.h>

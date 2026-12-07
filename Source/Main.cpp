@@ -1,4 +1,4 @@
-// Teclado en Vivo — punto de entrada
+// Selah Keys — punto de entrada
 #include "MainComponent.h"
 
 namespace tev
@@ -7,7 +7,7 @@ class MainWindow : public DocumentWindow
 {
 public:
     MainWindow (AudioEngine& e, ApplicationProperties& p)
-        : DocumentWindow ("Teclado en Vivo", Colour (0xff0b0b0c), DocumentWindow::allButtons)
+        : DocumentWindow ("Selah Keys", Colour (0xff0b0b0c), DocumentWindow::allButtons)
     {
         setUsingNativeTitleBar (true);
         setContentOwned (new MainComponent (e, p), true);
@@ -23,7 +23,7 @@ public:
 class TecladoEnVivoApp : public JUCEApplication
 {
 public:
-    const String getApplicationName() override    { return "Teclado en Vivo"; }
+    const String getApplicationName() override    { return "Selah Keys"; }
     const String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 

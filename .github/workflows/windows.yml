@@ -14,7 +14,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 90
     env:
-      VERSION: "2.0.1"
+      VERSION: "2.1.0"
     steps:
       - uses: actions/checkout@v4
 
@@ -60,12 +60,12 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          $exe = Get-ChildItem build -Recurse -Filter "Teclado en Vivo.exe" | Where-Object { $_.FullName -match "Release" } | Select-Object -First 1
+          $exe = Get-ChildItem build -Recurse -Filter "Selah Keys.exe" | Where-Object { $_.FullName -match "Release" } | Select-Object -First 1
           $out = Join-Path $env:TEMP "tev-selftest.txt"
           Remove-Item $out -ErrorAction SilentlyContinue
           Start-Process -FilePath $exe.FullName -ArgumentList "--selftest"
           for ($i = 0; $i -lt 60 -and -not (Test-Path $out); $i++) { Start-Sleep -Seconds 1 }
-          Get-Process "Teclado en Vivo" -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-Process "Selah Keys" -ErrorAction SilentlyContinue | Stop-Process -Force
           if (-not (Test-Path $out)) { throw "La app no escribió el resultado de la prueba" }
           $r = Get-Content $out -Raw
           Write-Host "Resultado: $r"
@@ -80,12 +80,12 @@ jobs:
           if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress; $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
           & $nsis "/DVERSION=$env:VERSION" installer\installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "NSIS falló" }
-          Compress-Archive -Path "build\TecladoEnVivo_artefacts\Release\*" -DestinationPath "out\Teclado-en-Vivo-$env:VERSION-portable.zip"
+          Compress-Archive -Path "build\TecladoEnVivo_artefacts\Release\*" -DestinationPath "out\Selah-Keys-$env:VERSION-portable.zip"
           Get-ChildItem out
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Teclado-en-Vivo-${{ env.VERSION }}-windows
+          name: Selah-Keys-${{ env.VERSION }}-windows
           path: out/*
 
       - name: Publicar versión en Releases
@@ -97,7 +97,7 @@ jobs:
           $tag = "v$env:VERSION"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag (Get-ChildItem out\*).FullName --target $env:GITHUB_SHA --title "Teclado en Vivo $env:VERSION" --notes "Instalador para Windows (64 bits). Compilación $env:GITHUB_RUN_NUMBER."
+            gh release create $tag (Get-ChildItem out\*).FullName --target $env:GITHUB_SHA --title "Selah Keys $env:VERSION" --notes "Instalador para Windows (64 bits). Compilación $env:GITHUB_RUN_NUMBER."
           } else {
             gh release upload $tag (Get-ChildItem out\*).FullName --clobber
           }

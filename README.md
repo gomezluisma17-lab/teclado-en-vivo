@@ -1,4 +1,4 @@
-# Teclado en Vivo
+# Selah Keys
 
 Rack de directo para teclistas de alabanza, para Windows. Una sola pantalla al estilo de un concierto de MainStage: 6 capas con plugins VST3 (Kontakt, Nexus…) o entradas de audio, pad ambiental, 2 buses de efectos, loops, canciones con partes y control total por MIDI (Alesis V49 y TouchOSC).
 
