@@ -1,6 +1,7 @@
 // Selah Keys — motor de audio nativo (ASIO/WASAPI, VST3, capas, buses FX, loops, metrónomo)
 #pragma once
 #include "Strip.h"
+#include "PadPlayer.h"
 #include <set>
 
 namespace tev
@@ -153,6 +154,9 @@ private:
     OwnedArray<LoopPlayer> loops;
 
     SpinLock lock;
+public:
+    PadPlayer pads { lock };   // pads atmosféricos desde archivos de audio (sin VST)
+private:
     MidiMessageCollector collector;
     double sampleRate = 48000.0; int blockSize = 512;
     std::atomic<int> transpose { 0 };

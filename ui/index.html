@@ -134,7 +134,7 @@ body.hide-panel .panelsec{display:none}
 .pads .snd{font-weight:600;font-size:14px;justify-content:flex-start;background:none;border:0;padding:0;text-align:left;color:var(--tx)}
 .pads .snd:hover{text-decoration:underline}
 .modes{display:flex;gap:4px}
-.modes button{flex:1;height:32px;border-radius:6px;border:1px solid var(--ln2);background:var(--pn2);color:var(--tx2);font-size:12px;padding:0}
+.modes button{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px;height:32px;border-radius:6px;border:1px solid var(--ln2);background:var(--pn2);color:var(--tx2);font-size:12px;padding:0}
 .modes button.on{border-color:var(--ac);color:var(--ac);background:color-mix(in srgb,var(--ac) 12%,var(--pn));font-weight:600}
 .hs{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--mu)}
 .hsl{flex:1;position:relative;height:16px;cursor:ew-resize;touch-action:none}
@@ -143,9 +143,11 @@ body.hide-panel .panelsec{display:none}
 .dk{flex:1;min-width:360px;display:grid;grid-template-columns:repeat(14,minmax(0,1fr));grid-template-rows:44px 44px;gap:6px}
 .dk button{border-radius:8px;font-size:13px;padding:0;border:1px solid var(--ln2);background:var(--pn2);color:var(--tx);font-weight:600}
 .dk button.sh{background:var(--well);color:var(--tx2);font-weight:400}
+.dk button.miss{opacity:.35;border-style:dashed}
 .dk button.on{border:0;background:var(--ac);color:var(--onac);font-weight:700}
 .pads .acts{width:118px;display:flex;flex-direction:column;gap:6px}
 .pads .acts button{flex:1}
+.pads .acts .sm{flex:0 0 28px}
 /* panel de controles personalizable */
 .secthd{display:flex;align-items:center;gap:6px}
 .secthd .lbl{flex:1}
@@ -338,7 +340,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const PALETTE=['#9BE15D','#5CC8F0','#B49CFF','#F5A524','#FF8A6B','#4FD1B5','#F28FC5','#7AA2FF'];
 const ALL_LAYERS=['l0','l1','l2','l3','l4','l5','l6','l7'];
 const BUS_C='#8B93A3';
-const VERSION='3.0.0';
+const VERSION='3.1.0';
 
 /* ================= Puente con el motor nativo ================= */
 const NATIVE=!!(window.__JUCE__&&window.__JUCE__.backend);
@@ -376,10 +378,11 @@ const Mock={ls:{},held:new Set(),nid:100,listen(ev,fn){(this.ls[ev]=this.ls[ev]|
     const sl=id=>({id,src:'none',pluginName:'',pluginId:'',hasEditor:false,inL:-1,inR:-1,outPair:-1,on:id==='l0'||id==='l1',lo:0,hi:127,oct:0,semi:0,velLo:1,velHi:127,noSus:false,midiCh:0,room:.75,dlyDiv:.75,dlyFb:.4,strip:strip(),chain:chain(id),velCurve:{on:false,pts:null}});
     const slots=[...ALL_LAYERS,'drone','fxA','fxB'].map(sl);
     Object.assign(slots[0],{src:'plugin',pluginName:'Kontakt 7',pluginId:'k7',hasEditor:true,hi:59});Object.assign(slots[1],{src:'plugin',pluginName:'Nexus',pluginId:'nx',hasEditor:true});
-    Object.assign(slots[8],{src:'plugin',pluginName:'Nexus',pluginId:'nx',hasEditor:true});slots[1].strip.vol=.62;
+slots[1].strip.vol=.62;
     const m=sl('master');m.strip.sendA=0;
     this.st={velInMin:1,velInMax:127,velOutMin:1,velOutMax:127,velFixed:0,velGamma:1,susInvert:false,tr:0,bpm:72,beats:4,quant:2,metro:false,clickVol:.7,clickOn:true,clickOut:-1,loopsVol:.8,loopsMute:false,slots,master:m,
-      loops:Array.from({length:8},(_,i)=>({name:i<3?['Perc suave','Ambient','Swell'][i]:'',loop:true,vol:.8,playing:false}))};
+      loops:Array.from({length:8},(_,i)=>({name:i<3?['Perc suave','Ambient','Swell'][i]:'',loop:true,vol:.8,playing:false})),
+      pads:{active:1,key:-1,fade:3,sets:[['Cálido',1],['Shimmer',2],['Cuerdas',3]].map(([n,id])=>({id,name:n,files:NN.map((k,i)=>({name:id===3&&i===6?'':`${n} ${k}.mp3`,ok:!(id===3&&i===6)}))}))}};
     setInterval(()=>{const m={};[...ALL_LAYERS,'drone','fxA','fxB','master'].forEach(id=>{const on=this.held.size&&(id==='l0'||id==='l1'||id==='master'||id==='fxA');const v=on?.3+Math.random()*.3:0;m[id]=[v,v*.95]});
       m.beat=this.st.metro?Math.floor(performance.now()/(60000/this.st.bpm))%this.st.beats:-1;m.loopState=this.st.loops.map(l=>l.playing?2:0);m.gr={};this.emit('tick',{meters:m})},50)},
   call(name,p){const st=this.st;const S=id=>slotIn(st,id);switch(name){
@@ -402,6 +405,15 @@ const Mock={ls:{},held:new Set(),nid:100,listen(ev,fn){(this.ls[ev]=this.ls[ev]|
     case'triggerLoop':{const L=st.loops[p[0]];if(L&&L.name)L.playing=!L.playing;return true}
     case'stopLoops':st.loops.forEach(l=>l.playing=false);return true;
     case'loadLoop':return'Audio de prueba';
+    case'padAddFolder':{const P=st.pads;const id=Math.max(0,...P.sets.map(s=>s.id))+1;P.sets.push({id,name:'Nuevo set '+id,files:NN.map((k,i)=>({name:i===4?'':'Nuevo '+k+'.mp3',ok:i!==4}))});if(P.active<0)P.active=id;return{id,name:'Nuevo set '+id,found:11,unknown:['leeme.mp3'],duplicates:[]}}
+    case'padSelect':st.pads.active=p[0];return'';
+    case'padPlay':{const s=st.pads.sets.find(s=>s.id===st.pads.active);if(p[0]<0){st.pads.key=-1;return''}if(!s)return'Primero agrega un set de pads.';if(!s.files[p[0]].ok)return`El set "${s.name}" no tiene audio para ${ES[p[0]]}.`;st.pads.key=p[0];return''}
+    case'padStop':st.pads.key=-1;return true;
+    case'padSetFile':{const s=st.pads.sets.find(s=>s.id===p[0]);if(s)s.files[p[1]]={name:'Elegido '+NN[p[1]]+'.mp3',ok:true};return'Elegido.mp3'}
+    case'padClearFile':{const s=st.pads.sets.find(s=>s.id===p[0]);if(s)s.files[p[1]]={name:'',ok:false};return true}
+    case'padRemoveSet':st.pads.sets=st.pads.sets.filter(s=>s.id!==p[0]);if(st.pads.active===p[0])st.pads.active=st.pads.sets.length?st.pads.sets[0].id:-1;return true;
+    case'padRenameSet':{const s=st.pads.sets.find(s=>s.id===p[0]);if(s)s.name=p[1];return true}
+    case'padMoveSet':{const a=st.pads.sets;const i=a.findIndex(s=>s.id===p[0]);const j=clamp(i+p[1],0,a.length-1);[a[i],a[j]]=[a[j],a[i]];return true}
     default:return true}}};
 if(!NATIVE)Mock.init();
 
@@ -417,7 +429,7 @@ const DEF_UI={v:3,
   cur:{song:0,part:0},layerCount:4,
   labels:{l0:'Capa 1',l1:'Capa 2',l2:'Capa 3',l3:'Capa 4',l4:'Capa 5',l5:'Capa 6',l6:'Capa 7',l7:'Capa 8'},
   colors:{l0:0,l1:1,l2:2,l3:3,l4:4,l5:5,l6:6,l7:7},
-  drone:{key:-1,mode:'8',oct:48},
+  drone:{key:-1},
   panel:{cols:4,nid:20,items:[
     {id:1,type:'knob',label:'Reverb',t:'fxA.vol',x:0,y:0,w:1,h:1},{id:2,type:'knob',label:'Delay',t:'fxB.vol',x:1,y:0,w:1,h:1},
     {id:3,type:'knob',label:'Tamaño rev.',t:'fxA.room',x:2,y:0,w:1,h:1},{id:4,type:'knob',label:'Feedback',t:'fxB.dlyFb',x:3,y:0,w:1,h:1},
@@ -483,9 +495,11 @@ function buildActions(){for(const k in ACTIONS)delete ACTIONS[k];
     AC(id+'.octDown',()=>L()+': octava −1',()=>{setP(id+'.semi',slotById(id).semi===-12?0:-12);renderZones()},()=>slotById(id).semi===-12);
     ['eq','comp','lim'].forEach(k=>AC(id+'.'+k+'T',()=>L()+': '+{eq:'EQ',comp:'compresor',lim:'limitador'}[k]+' activo',()=>{const n=slotById(id).chain.find(n=>n.kind===k);if(n)setP(id+'.n'+n.id+'.bypass',!n.bypass)},()=>{const n=slotById(id).chain.find(n=>n.kind===k);return !!n&&!n.bypass}))});
   ['fxA','fxB','master','drone'].forEach(id=>AC(id+'.muteT',()=>slotLabel(id)+': mute',()=>setP(id+'.mute',!slotById(id).strip.mute),()=>slotById(id).strip.mute));
-  [['8','Octavas'],['5','Quintas'],['s','Sus2']].forEach(([k,l])=>AC('droneMode'+k,'Pad atmosférico: '+l,()=>{U.drone.mode=k;if(U.drone.key>=0)droneSend(U.drone.key);renderPads();saveUi()},()=>U.drone.mode===k));
+  const PS=()=>(E.pads&&E.pads.sets)||[];
+  for(let i=0;i<8;i++)AC('padSet'+i,()=>'Pads: set '+(i+1)+(PS()[i]?' ('+PS()[i].name+')':''),()=>{if(PS()[i])padSelect(PS()[i].id)},()=>!!PS()[i]&&E.pads.active===PS()[i].id);
+  AC('padSetPrev','Pads: set anterior',()=>padStep(-1));AC('padSetNext','Pads: set siguiente',()=>padStep(1));
   ES.forEach((n,i)=>AC('amb'+i,'Pad atmosférico en '+n,()=>droneToggle(i),()=>U.drone.key===i));
-  AC('ambStop','Detener pad atmosférico',()=>droneToggle(-1));AC('ambFade','Fundido del pad atmosférico',droneFade);
+  AC('ambStop','Detener pad atmosférico',droneStop);AC('ambFade','Fundido del pad atmosférico',droneFade);
   for(let i=0;i<8;i++)AC('loop'+i,'Loop '+(i+1),()=>{if(!E.loops[i].name){loadLoop(i);return}call('triggerLoop',i)},()=>loopState[i]>0);
   AC('stopLoops','Detener loops',()=>call('stopLoops'));
   AC('metro','Metrónomo',()=>setP('metro',!E.metro,{noUndo:true}),()=>E.metro);
@@ -508,7 +522,7 @@ const FIXED_CH=16;
 function fixedMap(){const m={};const cc=(id,n)=>m[id]={t:'c',ch:FIXED_CH,num:n},nt=(id,n)=>m[id]={t:'n',ch:FIXED_CH,num:n};
   ALL_LAYERS.forEach((id,i)=>{cc(id+'.vol',20+i);nt(id+'.onT',i);nt(id+'.muteT',8+i);nt(id+'.soloT',16+i)});
   cc('drone.vol',28);cc('fxA.vol',29);cc('fxB.vol',30);cc('master.vol',31);cc('tr',36);cc('bpm',37);
-  ES.forEach((_,i)=>nt('amb'+i,24+i));nt('droneMode8',36);nt('droneMode5',37);nt('droneModes',38);nt('ambStop',39);
+  ES.forEach((_,i)=>nt('amb'+i,24+i));nt('padSetPrev',36);nt('padSetNext',37);nt('ambFade',38);nt('ambStop',39);
   for(let i=0;i<8;i++){nt('loop'+i,40+i);nt('part'+i,56+i)}
   nt('metro',48);nt('clickOn',49);nt('loopsOn',50);nt('songPrev',51);nt('songNext',52);nt('panic',53);nt('partPrev',54);nt('partNext',55);nt('tap',64);nt('stopLoops',65);nt('trUp',66);nt('trDown',67);
   let kc=40,kn=72;U.panel.items.forEach(it=>{if(it.type==='knob'||it.type==='fader'){if(kc<=71)cc('pc'+it.id,kc++)}else if(kn<=103)nt('pc'+it.id,kn++)});
@@ -532,7 +546,7 @@ function labelN(id){if(id.startsWith('pc')){const it=pcById(id);return it&&!ACTI
 /* ================= Canciones y partes ================= */
 const curSong=()=>U.songs[U.cur.song]||U.songs[0];
 const SNAP_FIELDS=['on','lo','hi','oct','semi','room','dlyDiv','dlyFb','velLo','velHi','noSus','midiCh'];
-function capture(){const o={v:3,g:{tr:E.tr,bpm:E.bpm,loopsVol:E.loopsVol,clickVol:E.clickVol},s:{},_drone:{key:U.drone.key,mode:U.drone.mode},_layers:U.layerCount};
+function capture(){const o={v:3,g:{tr:E.tr,bpm:E.bpm,loopsVol:E.loopsVol,clickVol:E.clickVol},s:{},_drone:{key:U.drone.key,set:E.pads?E.pads.active:-1},_layers:U.layerCount};
   [...E.slots,E.master].forEach(s=>{const x={strip:clone(s.strip),chain:{}};SNAP_FIELDS.forEach(f=>{if(s[f]!==undefined)x[f]=s[f]});
     s.chain.forEach(n=>{x.chain[n.id]=n.kind==='eq'?{b:n.bypass,bands:clone(n.bands)}:n.p?{b:n.bypass,p:clone(n.p)}:{b:n.bypass}});
     if(ALL_LAYERS.includes(s.id))x.velCurve=s.velCurve&&s.velCurve.on?clone(s.velCurve):{on:false};o.s[s.id]=x});return o}
@@ -546,21 +560,23 @@ function snapParams(snap){const P={};
 async function recall(snap){if(!snap)return;const params=snapParams(snap);
   if(!snap.s)ALL_LAYERS.forEach(id=>{if(!(id+'.velCurve' in params)&&slotById(id).velCurve&&slotById(id).velCurve.on)params[id+'.velCurve']=Object.assign({},slotById(id).velCurve,{on:false})});
   await call('setParams',params);for(const k in params)putP(k,params[k]);
-  if(snap._drone){U.drone.mode=snap._drone.mode;if(snap._drone.key!==U.drone.key)droneToggle(snap._drone.key)}
+  if(snap._drone){const d=snap._drone;if(d.set!=null&&d.set>=0&&E.pads&&d.set!==E.pads.active&&E.pads.sets.some(s=>s.id===d.set))await padSelect(d.set);
+    if(d.key!==U.drone.key){if(d.key>=0)await droneToggle(d.key);else droneFade()}}
   renderAll();sendAllFeedback()}
 function selectSong(i){U.cur.song=clamp(i,0,U.songs.length-1);U.cur.part=0;const s=curSong();renderSongs();if(s.parts[0]&&s.parts[0].snap)recall(s.parts[0].snap);else{setTr(s.tr||0);setP('bpm',s.bpm||E.bpm,{noUndo:true})}saveUi()}
 function selectPart(i){U.cur.part=i;const p=curSong().parts[i];renderSongs();if(p&&p.snap)recall(p.snap);else toast(`“${p?p.name:''}” aún no tiene mezcla guardada. Ajusta el sonido y pulsa Ctrl+S o mantén pulsada la parte.`);saveUi()}
 function savePart(i=U.cur.part){const p=curSong().parts[i];if(!p)return;p.snap=capture();curSong().tr=E.tr;curSong().bpm=E.bpm;saveUi();renderSongs();toast(`Parte “${p.name}” guardada`)}
 
 /* ================= Pad atmosférico ================= */
-const DRONE_IV={'8':[0,12],'5':[0,7,12],'s':[0,7,12,14]};
-function droneSend(k){if(k<0){call('drone',[]);return}const root=U.drone.oct+k;call('drone',DRONE_IV[U.drone.mode].map(i=>root+i))}
-let fadeT=null;
-function droneToggle(k){if(k>=0&&slotById('drone').src==='none'){toast('Elige primero el sonido del pad atmosférico (Nexus o Kontakt): toca su nombre.',false,true);return}
-  clearInterval(fadeT);fadeT=null;U.drone.key=(k===U.drone.key)?-1:k;droneSend(U.drone.key);refreshButtons();renderPads();saveUi()}
-function droneFade(){if(U.drone.key<0||fadeT)return;const v0=slotById('drone').strip.vol;const t0=performance.now();
-  fadeT=setInterval(()=>{const x=(performance.now()-t0)/4000;if(x>=1){clearInterval(fadeT);fadeT=null;U.drone.key=-1;droneSend(-1);setP('drone.vol',v0,{noUndo:true,silentMidi:true});renderPads();refreshButtons();return}
-    setP('drone.vol',v0*(1-x),{noUndo:true,silentMidi:true})},50)}
+const padSet=()=>E.pads?E.pads.sets.find(s=>s.id===E.pads.active):null;
+async function droneToggle(k){if(k<0||k===U.drone.key){droneFade();return}
+  const err=await call('padPlay',k);if(err){toast(err,false,true);return}U.drone.key=k;E.pads.key=k;refreshButtons();renderPads();saveUi()}
+function droneFade(){if(U.drone.key<0)return;call('padStop',E.pads?E.pads.fade:3);U.drone.key=-1;if(E.pads)E.pads.key=-1;refreshButtons();renderPads();saveUi()}
+function droneStop(){call('padStop',.4);U.drone.key=-1;if(E.pads)E.pads.key=-1;refreshButtons();renderPads();saveUi()}
+async function padSelect(id){const err=await call('padSelect',id);if(err){toast(err,false,true);return}E.pads.active=id;renderPads();refreshButtons();
+  const s=padSet();if(s&&U.drone.key>=0&&!s.files[U.drone.key].ok)toast(`“${s.name}” no tiene audio para ${ES[U.drone.key]}`,false,true)}
+function padStep(d){const S=E.pads?E.pads.sets:[];if(!S.length)return;const i=S.findIndex(s=>s.id===E.pads.active);padSelect(S[(i+d+S.length)%S.length].id)}
+async function refreshPadsState(){const st=await call('getState');E.pads=st.pads}
 
 /* ================= Loops, tempo y transposición ================= */
 let loopState=[0,0,0,0,0,0,0,0];
@@ -568,7 +584,7 @@ async function loadLoop(i){const r=await call('loadLoop',i);if(!r)return;if(Stri
 let taps=[];
 function tap(){const n=performance.now();taps=taps.filter(t=>n-t<2500);taps.push(n);if(taps.length>1){setP('bpm',Math.round(clamp(60000/((taps[taps.length-1]-taps[0])/(taps.length-1)),40,220)),{noUndo:true});renderTop()}}
 function setTr(v){setP('tr',clamp(v,-12,12));curSong().tr=E.tr;renderTop();renderZones();saveUi()}
-function panic(){releaseUiNotes();call('panic');held.clear();renderKeysHeld();U.drone.key=-1;clearInterval(fadeT);fadeT=null;refreshButtons();renderPads();toast('Pánico: todas las notas apagadas')}
+function panic(){releaseUiNotes();call('panic');held.clear();renderKeysHeld();U.drone.key=-1;if(E.pads)E.pads.key=-1;refreshButtons();renderPads();toast('Pánico: todas las notas apagadas')}
 
 /* ================= Widgets ================= */
 const ARC=70.69;
@@ -597,7 +613,7 @@ function renderSongs(){$('#songs').innerHTML=U.songs.map((s,i)=>`<button class="
 
 /* ================= Mezclador ================= */
 const chipName=n=>n.kind==='plugin'?n.name:{eq:'EQ',comp:'Comp',lim:'Lim'}[n.kind];
-function srcName(s){if(s.src==='plugin')return s.pluginName;if(s.src==='input'){const d=devInfo&&devInfo.inputs||[];const nm=i=>(d.find(x=>x.index===i)||{}).name||('Entrada '+(i+1));return s.inR>=0&&s.inR!==s.inL?`${nm(s.inL)} + ${nm(s.inR)}`:nm(s.inL)}
+function srcName(s){if(s.id==='drone'){const p=padSet();return p?'Set: '+p.name:'Sin sets de pads'}if(s.src==='plugin')return s.pluginName;if(s.src==='input'){const d=devInfo&&devInfo.inputs||[];const nm=i=>(d.find(x=>x.index===i)||{}).name||('Entrada '+(i+1));return s.inR>=0&&s.inR!==s.inL?`${nm(s.inL)} + ${nm(s.inR)}`:nm(s.inL)}
   if(s.id==='fxA')return 'Reverb interna';if(s.id==='fxB')return 'Delay interno';if(s.id==='master')return 'Salida principal';return 'Sin sonido'}
 function stripHtml(id){const s=slotById(id),c=colorOf(id),isL=ALL_LAYERS.includes(id),isBus=id.startsWith('fx'),isM=id==='master';
   const name=isL?U.labels[id]:isBus?(id==='fxA'?'Reverb':'Delay'):'Master';
@@ -621,15 +637,17 @@ function renderStrips(){if(!E)return;const L=LAYERS();
   refreshControls();refreshButtons();markMapped()}
 
 /* ================= Pads atmosféricos ================= */
-function renderPads(){if(!E)return;const s=slotById('drone');const k=U.drone.key;
+function renderPads(){if(!E)return;const P=E.pads||{sets:[],active:-1};const set=padSet();const k=U.drone.key;
   const sharp=[[1,2],[3,4],[6,8],[8,10],[10,12]],nat=[0,2,4,5,7,9,11];
-  const keys=ES.map((n,i)=>{const sh=sharp.find(x=>x[0]===i);const col=sh?sh[1]:nat.indexOf(i)*2+1;return `<button class="${sh?'sh':''}" data-t="amb${i}" style="grid-column:${col} / span 2;grid-row:${sh?1:2}">${n}</button>`}).join('');
+  const keys=ES.map((n,i)=>{const sh=sharp.find(x=>x[0]===i);const col=sh?sh[1]:nat.indexOf(i)*2+1;const miss=set&&!set.files[i].ok;
+    return `<button class="${sh?'sh':''} ${miss?'miss':''}" data-t="amb${i}" style="grid-column:${col} / span 2;grid-row:${sh?1:2}" title="${miss?'Este set no tiene audio para '+n:esc(set?set.files[i].name:'')}">${n}</button>`}).join('');
+  const chips=P.sets.slice(0,4).map((s,i)=>`<button data-t="padSet${i}" title="${esc(s.name)}">${esc(s.name)}</button>`).join('');
   $('#pads').innerHTML=`<div class="info"><div class="lbl">Pads atmosféricos</div>
-    <button class="snd" data-act="openSlot" data-x="drone" title="Elegir sonido y efectos del pad">${esc(s.src==='plugin'?s.pluginName:'Elegir sonido…')}${k>=0?' · '+ES[k]:''}</button>
-    <div class="modes"><button data-t="droneMode8">Octavas</button><button data-t="droneMode5">Quintas</button><button data-t="droneModes">Sus2</button></div>
+    <button class="snd" data-act="padMenu" title="Elegir el set de pads">${set?esc(set.name):'Agregar sets de pads…'} ▾${k>=0?' · '+ES[k]:''}</button>
+    ${P.sets.length?`<div class="modes">${chips}</div>`:`<p class="note" style="margin:0">Sube tus pads en MP3: un audio por tonalidad.</p>`}
     <div class="hs">Vol${hslider('drone.vol','#4FD1B5')}<span class="mono" data-v="drone.vol" style="min-width:52px;text-align:right"></span></div></div>
     <div class="dk">${keys}</div>
-    <div class="acts"><button class="btn" data-t="ambFade">Fundido 4 s</button><button class="btn warn" data-t="ambStop">Detener pad</button></div>`;
+    <div class="acts"><button class="btn" data-t="ambFade" title="Apaga el pad con la transición configurada">Fundido</button><button class="btn warn" data-t="ambStop">Detener</button><button class="btn sm" data-act="openSlot" data-x="drone">Sets…</button></div>`;
   refreshControls();refreshButtons();markMapped()}
 
 /* ================= Panel de controles personalizable ================= */
@@ -747,17 +765,19 @@ const toggleHtml=(on,act,x,label)=>`<button class="toggle ${on?'on':''}" data-ac
 /* ---------- Editor de canal ---------- */
 async function openSlot(id,tab,nodeId){const s=slotById(id);if(!s)return;const c=colorOf(id),isL=ALL_LAYERS.includes(id),isFx=id.startsWith('fx'),isM=id==='master',isD=id==='drone';
   if(!pluginsCache)pluginsCache=await call('listPlugins');devInfo=await call('getDeviceInfo');
-  const tabs=isM?[['cadena','Cadena de procesamiento'],['canal','Canal']]:[['fuente',isFx?'Efecto':'Sonido'],['cadena','Cadena de procesamiento'],...(isL?[['teclado','Teclado y toque']]:[]),['canal','Canal']];
-  modalTab=tab||(modalKind==='slot'&&modalArg===id&&tabs.some(t=>t[0]===modalTab)?modalTab:(isM?'cadena':s.src==='none'&&!isFx?'fuente':'cadena'));
+  if(isD)await refreshPadsState();
+  const tabs=isM?[['cadena','Cadena de procesamiento'],['canal','Canal']]:isD?[['sets','Sets de pads'],['cadena','Ecualizador y efectos'],['canal','Canal']]:[['fuente',isFx?'Efecto':'Sonido'],['cadena','Cadena de procesamiento'],...(isL?[['teclado','Teclado y toque']]:[]),['canal','Canal']];
+  modalTab=tab||(modalKind==='slot'&&modalArg===id&&tabs.some(t=>t[0]===modalTab)?modalTab:(isM?'cadena':isD?'sets':s.src==='none'&&!isFx?'fuente':'cadena'));
   if(nodeId!=null)selNode=nodeId;else if(!s.chain.some(n=>n.id===selNode))selNode=s.chain.length?s.chain[0].id:null;
   let body='';
-  if(modalTab==='fuente')body=sourceTab(id,s,isFx);
+  if(modalTab==='sets')body=setsTab();
+  else if(modalTab==='fuente')body=sourceTab(id,s,isFx);
   else if(modalTab==='cadena')body=chainTab(id,s,isL);
   else if(modalTab==='teclado')body=keysTab(id,s,c);
   else body=channelTab(id,s,c,isL,isFx,isM,isD);
   const title=isL?U.labels[id]:slotLabel(id);
   openModal('slot',`<h2><span style="width:12px;height:12px;border-radius:50%;background:${c}"></span>${esc(title)}<span style="color:var(--mu);font-size:13px;font-weight:400">${esc(srcName(s))}</span>
-    ${s.src==='plugin'&&s.hasEditor?`<button class="btn sm" data-act="editor" data-x="${id}">Abrir ${esc(s.pluginName)}</button>`:''}<button class="btn x" data-act="close">Cerrar</button></h2>
+    ${s.src==='plugin'&&s.hasEditor&&!isD?`<button class="btn sm" data-act="editor" data-x="${id}">Abrir ${esc(s.pluginName)}</button>`:''}<button class="btn x" data-act="close">Cerrar</button></h2>
     <div class="tabs" style="--c:${c}">${tabs.map(([k,l])=>`<button class="tab ${modalTab===k?'on':''}" data-act="slotTab" data-x="${k}">${l}</button>`).join('')}</div>${body}`,id);
   const sel=$('#sheet [data-chg=outPair]');if(sel)sel.value=String(s.outPair<0&&isM?0:s.outPair);const mc=$('#sheet [data-chg=midiCh]');if(mc)mc.value=String(s.midiCh||0);const dd=$('#sheet [data-chg=dlyDiv]');if(dd)dd.value=String(s.dlyDiv);
   const ps=$('#psearch');if(ps){ps.addEventListener('input',()=>{const q=ps.value.toLowerCase();$$('#plist2 button').forEach(b=>b.hidden=!b.dataset.name.includes(q))});setTimeout(()=>ps.focus(),50)}
@@ -772,11 +792,28 @@ function sourceTab(id,s,isFx){const want=p=>isFx?!p.instrument:p.instrument;cons
     <label>Derecha <select id="inR"><option value="-1">— (mono)</option>${(devInfo.inputs||[]).map(x=>`<option value="${x.index}">${esc(x.name)}</option>`).join('')}</select></label><button class="btn" data-act="useInput" data-x="${id}">Usar entrada</button>
     <button class="btn" data-act="clearSrc" data-x="${id}">Dejar sin sonido</button></div>${(devInfo.inputs||[]).length?'':'<p class="note">No hay entradas activas. Actívalas en Ajustes → Audio → Configurar audio.</p>'}`}`}
 
+/* ---------- Sets de pads atmosféricos ---------- */
+function setsTab(){const P=E.pads||{sets:[],active:-1,fade:3};
+  const head=`<div class="row"><button class="btn pri" data-act="padAdd">+ Agregar set desde una carpeta</button>
+    <label class="row" style="gap:6px">Transición entre tonos<select data-chg="padFade">${[1,2,3,4,5,6,8,10].map(v=>`<option value="${v}" ${Math.round(P.fade)===v?'selected':''}>${v} s</option>`).join('')}</select></label></div>
+    <p class="note">Pon en una carpeta un audio por tonalidad (MP3, WAV, AIFF, FLAC u OGG) y nombra cada archivo con su tono, por ejemplo “Pad Cálido C.mp3”, “Pad Cálido Db.mp3” o “Pad Re.mp3”. La app reconoce el tono sola; si falta alguno o no lo reconoce, elígelo abajo. Los audios se leen desde tu disco: no los muevas de carpeta después de agregarlos.</p>`;
+  if(!P.sets.length)return head+`<div class="card" style="margin-top:12px;text-align:center;padding:28px"><b>Aún no hay sets de pads</b><p class="note">Agrega tu primera carpeta de pads. Puedes tener varios tipos: cálido, shimmer, cuerdas, ambiente…</p></div>`;
+  return head+P.sets.map((s,si)=>{const ok=s.files.filter(f=>f.ok).length;const act=s.id===P.active;
+    return `<div class="card" style="margin-top:12px;${act?'box-shadow:inset 0 0 0 1px var(--ac)':''}"><div class="row">
+      <input type="text" value="${esc(s.name)}" data-chg="padName" data-x="${s.id}" style="flex:1;min-width:180px;font-weight:600" aria-label="Nombre del set">
+      <span class="note" style="margin:0;${ok<12?'color:var(--warn)':''}">${ok} de 12 tonos</span>
+      ${act?'<span class="btn sm on" style="pointer-events:none">En uso</span>':`<button class="btn sm pri" data-act="padUse" data-x="${s.id}">Usar este set</button>`}
+      <button class="btn sm" data-act="padMove" data-x="${s.id}:-1" ${si===0?'disabled':''} aria-label="Subir">↑</button><button class="btn sm" data-act="padMove" data-x="${s.id}:1" ${si===P.sets.length-1?'disabled':''} aria-label="Bajar">↓</button>
+      <button class="btn sm danger" data-act="padDel" data-x="${s.id}">Quitar</button></div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:6px;margin-top:10px">${s.files.map((f,k)=>`<div style="display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:8px;background:var(--pn2);${f.ok?'':'outline:1px dashed var(--warn)'}">
+        <b style="width:38px">${ES[k]}</b><span style="flex:1;font-size:11.5px;color:${f.ok?'var(--tx2)':'var(--warn)'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(f.name)}">${f.ok?esc(f.name):f.name?'No encontrado':'Falta'}</span>
+        <button class="btn sm" style="padding:0 7px" data-act="padFile" data-x="${s.id}:${k}" title="Elegir audio" aria-label="Elegir audio para ${ES[k]}">…</button>${f.name?`<button class="btn sm" style="padding:0 7px" data-act="padClearFile" data-x="${s.id}:${k}" aria-label="Quitar audio de ${ES[k]}">✕</button>`:''}</div>`).join('')}</div></div>`}).join('')}
+
 /* ---------- Cadena de procesamiento ---------- */
 const KIND_NAME={eq:'EQ paramétrico',comp:'Compresor',lim:'Limitador',plugin:'Plugin VST3'};
 function chainTab(id,s,isL){const vc=s.velCurve&&s.velCurve.on;
   const fixed=(isL?`<button class="blk fixed" data-act="slotTab" data-x="teclado"><div><b>Curva de velocidad</b><small>MIDI · ${vc?'propia de la capa':'curva general'}</small></div></button><span class="ar">→</span>`:'')+
-    (s.id!=='master'?`<button class="blk plug fixed" data-act="slotTab" data-x="fuente"><div><b>${esc(srcName(s))}</b><small>${s.src==='input'?'Entrada de audio':s.src==='plugin'?(s.id.startsWith('fx')?'Efecto del bus':'Instrumento'):'Fuente'}</small></div></button><span class="ar">→</span>`:`<div class="blk fixed"><div><b>Suma de canales</b><small>Entrada del master</small></div></div><span class="ar">→</span>`);
+    (s.id!=='master'?`<button class="blk plug fixed" data-act="slotTab" data-x="${s.id==='drone'?'sets':'fuente'}"><div><b>${esc(srcName(s))}</b><small>${s.id==='drone'?'Audio de los sets':s.src==='input'?'Entrada de audio':s.src==='plugin'?(s.id.startsWith('fx')?'Efecto del bus':'Instrumento'):'Fuente'}</small></div></button><span class="ar">→</span>`:`<div class="blk fixed"><div><b>Suma de canales</b><small>Entrada del master</small></div></div><span class="ar">→</span>`);
   const nodes=s.chain.map(n=>`<div class="blk ${n.kind==='plugin'?'plug':''} ${n.bypass?'byp':''} ${n.id===selNode?'sel':''}" draggable="true" data-node="${n.id}" data-act="selNode" data-x="${n.id}" role="button" tabindex="0"><span class="g" aria-hidden="true">⋮⋮</span><div><b>${esc(chipName(n)==='EQ'?'EQ paramétrico':chipName(n)==='Comp'?'Compresor':chipName(n)==='Lim'?'Limitador':chipName(n))}</b><small>${n.kind==='plugin'?'Plugin VST3':'Nativo'}${n.bypass?' · apagado':''}</small></div><i class="d"></i></div><span class="ar">→</span>`).join('');
   return `<div class="lbl" style="margin-bottom:8px">Arrastra los bloques para cambiar el orden · el sonido va de izquierda a derecha</div>
     <div class="flow" id="flow">${fixed}${nodes}<button class="btn" data-act="addNodeMenu" data-x="${id}" ${s.chain.length>=12?'disabled':''}>+ Plugin o procesador</button><span class="ar">→</span><div class="blk fixed"><div><b>Fader y paneo</b><small>${s.id==='master'?'Salida':'Al master y envíos'}</small></div></div></div>
@@ -1091,6 +1128,16 @@ const H={
   async import(){const txt=await call('importFile');if(!txt)return;try{const d=JSON.parse(txt);if(!d.ui||!Array.isArray(d.ui.songs))throw 0;U=mergeUi(d.ui);saveUi();applyTheme();sendMapped();renderAll();buildKeys();openSettings('respaldo');toast('Configuración importada')}catch(e){toast('Ese archivo no es una configuración válida',false,true)}},
   resetUi(x,t){if(t.dataset.arm!=='1'){t.dataset.arm='1';t.textContent='¿Seguro? Pulsa otra vez';return}const songs=U.songs;U=clone(DEF_UI);U.songs=songs;saveUi();applyTheme();applyLayout();sendMapped();renderAll();buildKeys();closeModal();toast('Interfaz restaurada (tus canciones se conservan)')},
   addPc(x){addPc(x)},
+  padMenu(x,t){const P=E.pads||{sets:[]};openMenu(t,`${P.sets.map(s=>`<button data-act="padUseMenu" data-x="${s.id}"><span>${esc(s.name)}</span><small>${s.id===P.active?'en uso':s.files.filter(f=>f.ok).length+' de 12'}</small></button>`).join('')}${P.sets.length?'<hr>':''}<button data-act="padManage"><span>Administrar sets…</span></button>`)},
+  padUseMenu(x){closeMenu();padSelect(+x)},padManage(){closeMenu();openSlot('drone','sets')},
+  async padAdd(){const r=await call('padAddFolder');if(!r)return;if(r.error){toast(r.error,false,true);return}await refreshPadsState();
+    let msg=`Set “${r.name}” agregado: ${r.found} de 12 tonos reconocidos.`;if(r.unknown&&r.unknown.length)msg+=` No reconocí el tono de: ${r.unknown.slice(0,4).join(', ')}${r.unknown.length>4?'…':''}.`;if(r.found<12)msg+=' Asigna los que faltan con “…”.';
+    toast(msg,false,r.found<12);renderPads();refreshButtons();sendMapped();openSlot('drone','sets')},
+  async padUse(x){await padSelect(+x);openSlot('drone','sets')},
+  async padMove(x){const [id,dd]=x.split(':').map(Number);await call('padMoveSet',id,dd);await refreshPadsState();renderPads();openSlot('drone','sets')},
+  async padDel(x,t){if(t.dataset.arm!=='1'){t.dataset.arm='1';t.textContent='¿Quitar?';return}await call('padRemoveSet',+x);await refreshPadsState();if(!padSet()){U.drone.key=-1}renderPads();refreshButtons();openSlot('drone','sets')},
+  async padFile(x){const [id,k]=x.split(':').map(Number);const r=await call('padSetFile',id,k);if(!r)return;await refreshPadsState();renderPads();openSlot('drone','sets')},
+  async padClearFile(x){const [id,k]=x.split(':').map(Number);await call('padClearFile',id,k);await refreshPadsState();renderPads();openSlot('drone','sets')},
   cols(x){uiChange('Columnas',()=>{const P=U.panel;P.cols=clamp(P.cols+ +x,2,6);P.items.forEach(it=>{it.w=Math.min(it.w,P.cols);it.x=Math.min(it.x,P.cols-it.w)});P.items.forEach(it=>resolveCollisions(it))});renderCustomBar();renderPanel()},
   pcColor(x){const [id,c]=[+x.slice(0,x.indexOf(':')),x.slice(x.indexOf(':')+1)];uiChange('Color',()=>{U.panel.items.find(i=>i.id===id).color=c||null});renderPanel();openPc(id)},
   pcDup(x){const src=U.panel.items.find(i=>i.id===+x);if(!src)return;uiChange('Duplicar',()=>{const P=U.panel;const sp=freeSpot(src.w,src.h);const it=Object.assign(clone(src),{id:P.nid++,x:sp.x,y:sp.y});P.items.push(it);selPc=it.id});renderPanel();sendMapped();if(modalKind==='pc')openPc(selPc)},
@@ -1112,6 +1159,8 @@ const CH={midiCh:(v,x)=>setP(x+'.midiCh',+v),clickOut:v=>setP('clickOut',+v),qua
   layerLabel:(v,x)=>{U.labels[x]=v||U.labels[x];saveUi();renderStrips();renderZones()},
   bandT:(v,x)=>{eqBandSet(+x,'t',+v);mountNodePanel()},bandF:(v,x)=>eqBandSet(+x,'f',clamp(+v||20,20,20000)),bandG:(v,x)=>eqBandSet(+x,'g',clamp(+v||0,-18,18)),bandQ:(v,x)=>eqBandSet(+x,'q',clamp(+v||1,.2,12)),
   pcType:(v,x)=>{uiChange('Tipo',()=>{const it=U.panel.items.find(i=>i.id===+x);const wasAct=it.type==='button'||it.type==='pad',isAct=v==='button'||v==='pad';it.type=v;if(wasAct!==isAct)it.t=isAct?'metro':'fxA.vol';if(v==='fader'&&it.h<2&&it.w<2){it.h=2;resolveCollisions(it)}});renderPanel();sendMapped();openPc(+x)},
+  padName:async(v,x)=>{await call('padRenameSet',+x,v);const s=E.pads.sets.find(s=>s.id===+x);if(s)s.name=v;renderPads()},
+  padFade:v=>{call('setParam','padFade',+v);E.pads.fade=+v},
   pcLabel:(v,x)=>{uiChange('Etiqueta',()=>{U.panel.items.find(i=>i.id===+x).label=v});renderPanel()},
   pcTarget:(v,x)=>{uiChange('Destino',()=>{const it=U.panel.items.find(i=>i.id===+x);it.t=v;const def=ACTIONS[v]?actLabel(ACTIONS[v]):paramLabel(v);if(/^(Nuevo knob|Fader|Botón|Pad)$/.test(it.label))it.label=def.split(' · ').pop().replace(/^./,c=>c.toUpperCase()).slice(0,18)});renderPanel();openPc(+x)},
   pcW:(v,x)=>{uiChange('Ancho',()=>{const it=U.panel.items.find(i=>i.id===+x);it.w=+v;it.x=Math.min(it.x,U.panel.cols-it.w);resolveCollisions(it)});renderPanel()},
@@ -1177,8 +1226,9 @@ function mergeUi(d){const u=Object.assign(clone(DEF_UI),d);for(const k of ['labe
   const ST=NATIVE&&window.__JUCE__.initialisationData&&window.__JUCE__.initialisationData.selftest;
   if(ST&&(Array.isArray(ST)?ST[0]:ST)){const r={slots:E.slots.length,chain:E.slots[0].chain.length,faders:$$('.fd[data-t]').length,knobs:$$('.kn[data-t]').length,device:devInfo.type+' / '+devInfo.name,plugins:pluginsCache.length,setParam:await call('setParam','l0.vol',.7)};
     const add=await call('chainAdd','l7','eq','',-1);r.chainAdd=!!(add&&add.id);if(r.chainAdd){r.eqParam=await call('setParam','l7.n'+add.id+'.b2.g',3);await call('chainRemove','l7',add.id)}
+    r.pads=!!(E.pads&&Array.isArray(E.pads.sets));r.padFade=await call('setParam','padFade',3);
     r.velCurve=await call('setParam','l0.velCurve',{on:false,pts:[[0,0],[127,127]],lut:monoLut([[0,0],[127,127]])});
-    r.ok=r.slots===11&&r.chain>=1&&r.faders>=5&&r.setParam===true&&r.chainAdd&&r.eqParam===true&&r.velCurve===true;call('selfTest',(r.ok?'OK ':'FALLO ')+JSON.stringify(r))}
+    r.ok=r.slots===11&&r.chain>=1&&r.faders>=5&&r.setParam===true&&r.chainAdd&&r.eqParam===true&&r.velCurve===true&&r.pads&&r.padFade===true;call('selfTest',(r.ok?'OK ':'FALLO ')+JSON.stringify(r))}
 })();
 }
 </script>

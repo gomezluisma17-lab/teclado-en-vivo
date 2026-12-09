@@ -261,7 +261,10 @@ void AudioEngine::initialise (ApplicationProperties& p)
                 const File f (lv["path"].toString());
                 if (lv["path"].toString().isNotEmpty() && f.existsAsFile()) loadLoop (i, f);
             }
+        if (o->hasProperty ("pads")) pads.fromVar (o->getProperty ("pads"));
     }
+    // Los pads atmosféricos ya no usan plugins: se libera el que hubiera de versiones anteriores
+    if (auto* d = find ("drone"); d != nullptr && d->src != Slot::Src::none) clearSource ("drone");
     chainLoading = false;
 }
 
@@ -313,6 +316,7 @@ void AudioEngine::saveState()
         la.add (var (lo));
     }
     o->setProperty ("loops", la);
+    o->setProperty ("pads", pads.toVar (true));
     settings->setValue ("engine", JSON::toString (var (o), true));
     props->saveIfNeeded();
 }
@@ -396,6 +400,7 @@ void AudioEngine::audioDeviceAboutToStart (AudioIODevice* d)
     master.dsp.prepare (sampleRate, blockSize);
     for (auto& node : master.chain) node->prepare (sampleRate, blockSize);
     loopsDsp.prepare (sampleRate, blockSize);
+    pads.prepare (sampleRate, blockSize);
 }
 
 void AudioEngine::audioDeviceStopped()
@@ -601,8 +606,17 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
                 s->midi.addEvent (MidiMessage::allSoundOff (1), 0);
                 std::fill (std::begin (s->noteMap), std::end (s->noteMap), -1);
             }
-            if (s->src == Slot::Src::none) continue;   // capa vacía: no gasta CPU
-            renderSlot (*s, inPtrs, jmin (numIn, 64), n);
+            if (s->kind == Slot::Kind::drone)
+            {
+                // Pads atmosféricos: audio de los sets (MP3/WAV), no un plugin
+                s->work.clear (0, 0, n); s->work.clear (1, 0, n);
+                pads.render (s->work, n);
+            }
+            else
+            {
+                if (s->src == Slot::Src::none) continue;   // capa vacía: no gasta CPU
+                renderSlot (*s, inPtrs, jmin (numIn, 64), n);
+            }
             s->dsp.pre (s->work, n, s->p);
             runChain (*s, s->work, n);
             s->dsp.post (s->work, n, s->p, s->p.mute.load() || (anySolo && ! s->p.solo.load()));
@@ -708,6 +722,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
 bool AudioEngine::setParam (const String& path, const var& v)
 {
     if (path == "tr")       { transpose = jlimit (-24, 24, (int) v); return true; }
+    if (path == "padFade")  { pads.fadeSec = jlimit (0.2f, 12.0f, (float) (double) v); return true; }
     if (path == "bpm")      { bpm = jlimit (30.0f, 300.0f, (float) (double) v); return true; }
     if (path == "beats")    { beatsPerBar = jlimit (1, 16, (int) v); return true; }
     if (path == "quant")    { quant = jlimit (0, 2, (int) v); return true; }
@@ -814,6 +829,7 @@ var AudioEngine::getState()
     Array<var> la;
     for (auto* L : loops) { auto* lo = new DynamicObject(); lo->setProperty ("name", L->name); lo->setProperty ("loop", L->loop.load()); lo->setProperty ("vol", L->vol.load()); lo->setProperty ("playing", L->playing.load() || L->pendingStart.load()); la.add (var (lo)); }
     o->setProperty ("loops", la);
+    o->setProperty ("pads", pads.toVar (false));
     return var (o);
 }
 
@@ -949,7 +965,7 @@ void AudioEngine::uiAllNotesOff()
     uiHeld.clear();
 }
 
-void AudioEngine::panic() { panicFlag = true; const SpinLock::ScopedLockType dl (droneLock); droneTarget.clear(); droneDirty = true; }
+void AudioEngine::panic() { panicFlag = true; pads.stop (0.08f); const SpinLock::ScopedLockType dl (droneLock); droneTarget.clear(); droneDirty = true; }
 
 void AudioEngine::setDroneNotes (const Array<int>& notes)
 {

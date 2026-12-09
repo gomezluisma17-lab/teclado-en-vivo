@@ -49,6 +49,7 @@ void MainComponent::closeAllPluginWindows() { pluginWindows.clear(); }
 void MainComponent::timerCallback()
 {
     if (scanner != nullptr) scanStep();
+    engine.pads.tick();
     auto* o = new DynamicObject();
     o->setProperty ("meters", engine.getMeters());
     Array<var> midi; engine.popMidiForUi (midi);
@@ -135,6 +136,44 @@ WebBrowserComponent::Options MainComponent::makeOptions()
                                   done (err.isEmpty() ? f.getFileNameWithoutExtension() : String ("!") + err);
                               });
     });
+    // ---- Pads atmosféricos (sets de audio por tonalidad) ----
+    fn ("padAddFolder",  [this] (const Args&, Fn done)
+    {
+        chooser = std::make_unique<FileChooser> ("Elige la carpeta con los pads (un audio por tonalidad)", File::getSpecialLocation (File::userMusicDirectory));
+        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
+                              [this, done] (const FileChooser& fc)
+                              {
+                                  const File d = fc.getResult();
+                                  if (d == File() || ! d.isDirectory()) { done (var()); return; }
+                                  const var r = engine.pads.addFolder (d);
+                                  engine.saveState(); done (r);
+                              });
+    });
+    fn ("padSetFile",    [this] (const Args& a, Fn done)
+    {
+        const int id = a.size() >= 2 ? (int) a[0] : -1, key = a.size() >= 2 ? jlimit (0, 11, (int) a[1]) : 0;
+        if (engine.pads.findSet (id) == nullptr) { done (var()); return; }
+        chooser = std::make_unique<FileChooser> ("Elige el audio para esta tonalidad", File(), PadPlayer::audioWildcard());
+        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+                              [this, id, key, done] (const FileChooser& fc)
+                              {
+                                  const File f = fc.getResult(); auto* set = engine.pads.findSet (id);
+                                  if (f == File() || set == nullptr) { done (var()); return; }
+                                  set->files.set (key, f.getFullPathName()); engine.saveState(); done (f.getFileName());
+                              });
+    });
+    fn ("padClearFile",  [this] (const Args& a, Fn done) { if (a.size() >= 2) if (auto* set = engine.pads.findSet ((int) a[0])) set->files.set (jlimit (0, 11, (int) a[1]), {}); engine.saveState(); done (true); });
+    fn ("padRemoveSet",  [this] (const Args& a, Fn done) { if (a.size() >= 1) engine.pads.removeSet ((int) a[0]); engine.saveState(); done (true); });
+    fn ("padRenameSet",  [this] (const Args& a, Fn done) { if (a.size() >= 2) if (auto* set = engine.pads.findSet ((int) a[0])) set->name = a[1].toString().substring (0, 60); engine.saveState(); done (true); });
+    fn ("padMoveSet",    [this] (const Args& a, Fn done)
+    {
+        auto& sets = engine.pads.sets;
+        if (a.size() >= 2) for (int i = 0; i < sets.size(); ++i) if (sets.getReference (i).id == (int) a[0]) { const int j = jlimit (0, sets.size() - 1, i + (int) a[1]); sets.swap (i, j); break; }
+        engine.saveState(); done (true);
+    });
+    fn ("padSelect",     [this] (const Args& a, Fn done) { const String e = a.size() >= 1 ? engine.pads.selectSet ((int) a[0]) : String(); engine.saveState(); done (e); });
+    fn ("padPlay",       [this] (const Args& a, Fn done) { done (a.size() >= 1 ? engine.pads.play ((int) a[0]) : String()); });
+    fn ("padStop",       [this] (const Args& a, Fn done) { engine.pads.stop (a.size() >= 1 ? (float) (double) a[0] : engine.pads.fadeSec.load()); done (true); });
     fn ("clearLoop",     [this] (const Args& a, Fn done) { if (a.size() >= 1) engine.clearLoop ((int) a[0]); done (true); });
     fn ("triggerLoop",   [this] (const Args& a, Fn done) { if (a.size() >= 1) engine.triggerLoop ((int) a[0]); done (true); });
     fn ("stopLoops",     [this] (const Args&, Fn done) { engine.stopLoops(); done (true); });
