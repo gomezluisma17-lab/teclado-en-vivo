@@ -375,7 +375,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const PALETTE=['#9BE15D','#5CC8F0','#B49CFF','#F5A524','#FF8A6B','#4FD1B5','#F28FC5','#7AA2FF'];
 const ALL_LAYERS=['l0','l1','l2','l3','l4','l5','l6','l7'];
 const BUS_C='#8B93A3';
-const VERSION='3.3.0';
+const VERSION='3.3.1';
 
 /* ================= Puente con el motor nativo ================= */
 const NATIVE=!!(window.__JUCE__&&window.__JUCE__.backend);
@@ -554,6 +554,7 @@ function buildActions(){for(const k in ACTIONS)delete ACTIONS[k];
   AC('panic','Pánico',panic);AC('tap','Tap tempo',tap);
   AC('trUp','Transponer +1',()=>setTr(E.tr+1));AC('trDown','Transponer −1',()=>setTr(E.tr-1));
   AC('savePart','Guardar la parte actual',()=>savePart());
+  AC('syncAll','Sincronizar TouchOSC',()=>{sendAllFeedback();toast('TouchOSC sincronizado')});
   for(let i=0;i<16;i++)AC('song'+i,()=>{const it=items()[i];const s=it&&songById(it.song);return 'Canción '+(i+1)+(s?' ('+s.name+')':'')},()=>{if(i<items().length)selectSong(i)},()=>U.cur.item===i);
 }
 const actLabel=a=>typeof a.label==='function'?a.label():a.label;
@@ -569,7 +570,7 @@ function fixedMap(){const m={};const cc=(id,n)=>m[id]={t:'c',ch:FIXED_CH,num:n},
   nt('metro',48);nt('clickOn',49);nt('loopsOn',50);nt('songPrev',51);nt('songNext',52);nt('panic',53);nt('partPrev',54);nt('partNext',55);nt('tap',64);nt('stopLoops',65);nt('trUp',66);nt('trDown',67);
   nt('drone.muteT',68);nt('fxA.muteT',69);nt('fxB.muteT',70);nt('master.muteT',71);
   ALL_LAYERS.forEach((id,i)=>{cc(id+'.sendA',80+i);cc(id+'.sendB',88+i)});cc('drone.sendA',96);cc('drone.sendB',97);
-  for(let i=0;i<16;i++)nt('song'+i,104+i);nt('savePart',120);
+  for(let i=0;i<16;i++)nt('song'+i,104+i);nt('savePart',120);nt('syncAll',121);
   let kc=40,kn=72;U.panel.items.forEach(it=>{if(it.type==='knob'||it.type==='fader'){if(kc<=71)cc('pc'+it.id,kc++)}else if(kn<=103)nt('pc'+it.id,kn++)});
   return m}
 let FIXED={};
@@ -581,8 +582,11 @@ function sendRaw(m,val){if(!m)return;const st=(m.t==='n'?0x90:0xB0)|((m.ch-1)&15
 const fbLast={};
 function fbValue(t){let a=ACTIONS[t];if(!a&&t.startsWith('pc')){const it=pcById(t);if(!it)return null;a=ACTIONS[it.t]}
   if(a)return a.lit?(a.lit()?127:0):null;return Math.round(getN(t)*127)}
-function syncFeedback(force){if(!U.feedback||!E)return;const maps=allMaps();
-  for(const t in maps){const v=fbValue(t);if(v==null)continue;if(!force&&fbLast[t]===v)continue;fbLast[t]=v;sendRaw(maps[t],v)}}
+const fbTouch={};  // última vez que TouchOSC movió cada control: no se le devuelve mientras lo mueve
+function syncFeedback(force){if(!U.feedback||!E)return;const maps=allMaps(),now=Date.now();
+  for(const t in maps){const v=fbValue(t);if(v==null)continue;
+    if(force!==true&&fbTouch[t]&&now-fbTouch[t]<1500)continue;
+    if(!force&&fbLast[t]===v)continue;fbLast[t]=v;sendRaw(maps[t],v)}}
 function feedback(){syncFeedback()}
 function sendAllFeedback(){syncFeedback(true)}
 
@@ -813,7 +817,7 @@ function onMidi([st,d1,d2]){const type=st&0xF0,ch=(st&15)+1,isOn=type===0x90&&d2
   else if(isOff){held.delete(d1);renderKeysHeld()}
   else if(type===0xB0){if(d1===64){sustain=E.susInvert?d2<64:d2>=64;$('#pedal').classList.toggle('on',sustain)}else if(d1===1)$('#modW').style.bottom=(2+d2/127*56)+'px';else if(d1===123){held.clear();renderKeysHeld()}}
   else if(type===0xE0){const v=(((d2<<7)|d1)-8192)/8192;$('#pbW').style.top=(30-v*28)+'px'}}
-function hwTrigger(id,v,edge){let target=id;if(id.startsWith('pc')){const it=pcById(id);if(!it)return;target=ACTIONS[it.t]?it.t:id}
+function hwTrigger(id,v,edge){fbTouch[id]=Date.now();let target=id;if(id.startsWith('pc')){const it=pcById(id);if(!it)return;target=ACTIONS[it.t]?it.t:id}
   if(ACTIONS[target]){if(edge){trig(target);flash(id)}return}setN(id,v)}
 function paramLabel(p){const F={vol:'volumen',pan:'paneo',sendA:'envío reverb',sendB:'envío delay',trim:'ganancia',room:'tamaño reverb',dlyFb:'feedback delay',
     'eq.b0.f':'corte de graves','eq.b1.g':'EQ graves','eq.b2.g':'EQ medios','eq.b3.g':'EQ medios-agudos','eq.b4.g':'EQ agudos','comp.thr':'umbral compresor','lim.ceil':'techo limitador'};
@@ -833,7 +837,7 @@ function meterN(p){return p<=1e-5?0:clamp((20*Math.log10(p)+60)/66,0,1)}
 let openEds=[];function updVstBtn(list){const key=list.map(e=>e.id).join('|');if(key===openEds.map(e=>e.id).join('|'))return;openEds=list;const b=$('#vstBtn');if(!b)return;b.hidden=!list.length;
   if(list.length===1){const t=list[0].title;b.textContent='✕ Cerrar '+(t.includes(' — ')?t.split(' — ').pop():t)}else b.textContent='✕ Cerrar VST ('+list.length+')'}
 let fbTick=0;
-onNative('tick',d=>{if(!E)return;if(++fbTick%3===0)syncFeedback();const m=d.meters||{};if(d.editors)updVstBtn(d.editors);
+onNative('tick',d=>{if(!E)return;if(++fbTick%3===0)syncFeedback(fbTick%150===0?'periodic':false);const m=d.meters||{};if(d.editors)updVstBtn(d.editors);
   $$('[data-m]').forEach(el=>{const id=el.dataset.m;const pk=m[id];if(!pk)return;const bars=el.querySelectorAll('b');if(!el.dataset.h){el.dataset.h=el.clientHeight;bars.forEach(b=>b.style.setProperty('--mh',el.dataset.h+'px'))}
     [0,1].forEach(i=>{const k=id+i;const n=meterN(pk[i]||0);const v=Math.max(n,(mdisp[k]||0)*.86);if(Math.abs(v-(mdisp[k]||0))>.004||v===0){bars[i].style.height=(v*100)+'%'}mdisp[k]=v})});
   if(m.gr)for(const k in m.gr){const e=$(`[data-gr="${k}"]`);if(e){const db=m.gr[k];e.querySelector('b').style.width=clamp(-db/24*100,0,100)+'%';const t=e.parentNode.querySelector('.grv');if(t)t.textContent=db<-.1?db.toFixed(1)+' dB':'0 dB'}}
@@ -1046,12 +1050,12 @@ const SHORTCUTS=[['Esc','Pánico (o cerrar la ventana abierta)'],['Ctrl + Z','De
   ['Ctrl + Shift + W','Cerrar las ventanas de VST abiertas'],['Ctrl + E','Modo personalizar'],['Ctrl + M','Asignar controles MIDI'],['Ctrl + ,','Ajustes'],['F11','Pantalla completa'],
   ['Supr','(Personalizar) quitar el control seleccionado'],['Ctrl + D','(Personalizar) duplicar el control seleccionado'],['Flechas','(Sobre una perilla o fader) ajustar fino']];
 async function openSettings(tab){modalTab=tab||(modalKind==='settings'?modalTab:null)||'audio';const T=[['audio','Audio'],['toque','Sensibilidad'],['apariencia','Apariencia'],['canciones','Banco y setlists'],['loops','Loops y metrónomo'],['midi','MIDI y TouchOSC'],['atajos','Atajos de teclado'],['respaldo','Respaldo']];
-  if(!T.some(t=>t[0]===modalTab))modalTab='audio';devInfo=await call('getDeviceInfo');let b='';
+  if(!T.some(t=>t[0]===modalTab))modalTab='audio';devInfo=await call('getDeviceInfo');const midiOuts=modalTab==='midi'?await call('midiOutputs'):null;let b='';
   if(modalTab==='audio')b=`<div class="grid2"><label>Interfaz de audio<b style="color:var(--tx)">${esc(devInfo.type||'')} · ${esc(devInfo.name||'')}</b></label>
      <label>Frecuencia y buffer<b style="color:var(--tx)">${devInfo.sampleRate?Math.round(devInfo.sampleRate)+' Hz · '+devInfo.buffer+' muestras':'—'}</b></label>
      <label>Latencia total aprox.<b style="color:var(--tx)">${devInfo.latencyMs?devInfo.latencyMs.toFixed(1)+' ms':'—'}</b></label>
      <label>Entradas MIDI<b style="color:var(--tx)">${esc((devInfo.midiInputs||[]).join(', ')||'Ninguna')}</b></label>
-     <label>Salida MIDI (TouchOSC)<b style="color:var(--tx)">${esc(devInfo.midiOutput||'Ninguna: elígela en Configurar audio')}</b></label></div>
+     <label>Salida MIDI (TouchOSC)<b style="color:var(--tx)">${esc(devInfo.midiOutput||'Ninguna: elígela en Ajustes → MIDI y TouchOSC')}</b></label></div>
      <div class="row" style="margin-top:12px"><button class="btn pri" data-act="audioSettings">Configurar audio (ASIO, buffer, entradas y salidas)</button></div>
      <p class="note">Elige el tipo <b>ASIO</b> y tu interfaz, un buffer de 128 o 256 muestras para tocar en vivo, y activa las entradas y salidas que vayas a usar.</p>
      <h4>Rendimiento</h4><div class="card"><div class="row" style="justify-content:space-between"><div><b>Procesar las capas en varios núcleos</b><p class="note" style="margin:2px 0 0">Reparte cada capa (y su cadena) entre los núcleos del procesador. Tu equipo tiene ${E.cores||'varios'} núcleos.</p></div>${toggleHtml(E.multicore!==false,'mcToggle','','Varios núcleos')}</div>
@@ -1086,8 +1090,11 @@ async function openSettings(tab){modalTab=tab||(modalKind==='settings'?modalTab:
      <label>Compás<select data-chg="beats"><option value="3">3/4</option><option value="4">4/4</option><option value="6">6/8</option></select></label>
      <label>Volumen del click<input type="range" min="0" max="1" step="0.01" value="${E.clickVol}" data-chg="clickVol"></label></div>`;
   else if(modalTab==='midi'){const m=U.maps;const fx=fixedMap();
-    b=`<div class="row"><span>Enviar MIDI de vuelta (TouchOSC)</span>${toggleHtml(U.feedback,'toggleFb','','Enviar MIDI de vuelta')}<span style="margin-left:14px">Mapa fijo en canal 16</span>${toggleHtml(U.fixedMap,'toggleFixed','','Mapa fijo')}<button class="btn" data-act="copyMap">Copiar mapa fijo</button></div>
-     <p class="note">Cada control (también los que agregues en Personalizar) tiene una dirección MIDI fija en el canal 16. TouchOSC la usa para controlar la app, y la app le devuelve el estado para que la superficie quede sincronizada. Conecta TouchOSC con TouchOSC Bridge o loopMIDI y elige ese puerto como salida MIDI en Configurar audio.</p>
+    const mo=(midiOuts&&midiOuts.outputs)||[],moCur=(midiOuts&&midiOuts.current)||devInfo.midiOutput||'';
+    b=`<div class="row"><span>Salida MIDI hacia TouchOSC</span><select data-chg="midiOutSel" style="min-width:220px"><option value="">Ninguna</option>${mo.map(n=>`<option${n===moCur?' selected':''}>${esc(n)}</option>`).join('')}</select><button class="btn" data-act="syncNow">Sincronizar ahora</button>
+     <span class="note" style="margin:0">${moCur?'TouchOSC recibe los cambios del PC por <b>'+esc(moCur)+'</b>':'Sin salida: TouchOSC no recibirá los cambios del PC'}</span></div>
+     <div class="row"><span>Enviar MIDI de vuelta (TouchOSC)</span>${toggleHtml(U.feedback,'toggleFb','','Enviar MIDI de vuelta')}<span style="margin-left:14px">Mapa fijo en canal 16</span>${toggleHtml(U.fixedMap,'toggleFixed','','Mapa fijo')}<button class="btn" data-act="copyMap">Copiar mapa fijo</button></div>
+     <p class="note">Cada control (también los que agregues en Personalizar) tiene una dirección MIDI fija en el canal 16. TouchOSC la usa para controlar la app, y la app le devuelve el estado para que la superficie quede sincronizada. Conecta TouchOSC con TouchOSC Bridge o loopMIDI y elige ese puerto como salida MIDI aquí arriba. Si TouchOSC Bridge o loopMIDI están conectados, la app los elige sola.</p>
      <div class="mono" id="mon" style="margin-top:8px;color:var(--mu)">Último mensaje: —</div>
      <h4>Asignaciones aprendidas</h4><table class="tbl">${Object.keys(m).length?Object.keys(m).map(id=>`<tr><td>${esc(labelOf(id))}</td><td class="m">${m[id].t==='n'?'Nota '+noteName(m[id].num):'CC '+m[id].num} · canal ${m[id].ch}</td><td class="r"><button class="btn sm" data-act="unmap" data-x="${esc(id)}">Quitar</button></td></tr>`).join(''):'<tr><td class="note">Aún no hay asignaciones. Pulsa “Asignar MIDI” arriba, toca un control en pantalla y luego muévelo en tu teclado.</td></tr>'}</table>
      <h4>Mapa fijo (canal 16)</h4><table class="tbl"><tr><th>Control</th><th>Mensaje</th></tr>${Object.keys(fx).map(id=>`<tr><td>${esc(labelOf(id))}</td><td class="m">${fx[id].t==='n'?'Nota '+fx[id].num:'CC '+fx[id].num}</td></tr>`).join('')}</table>`}
@@ -1216,6 +1223,7 @@ const H={
   async loopLoad(x){await loadLoop(+x);openSettings('loops')},
   loopMode(x){const L=E.loops[+x];L.loop=!L.loop;call('setParam','loop'+x+'.loop',L.loop);openSettings('loops')},
   async loopClear(x){await call('clearLoop',+x);E.loops[+x].name='';renderLoops();openSettings('loops')},
+  syncNow(){sendAllFeedback();toast('TouchOSC sincronizado')},
   toggleFb(){U.feedback=!U.feedback;saveUi();openSettings('midi');if(U.feedback)sendAllFeedback()},
   toggleFixed(){U.fixedMap=!U.fixedMap;sendMapped();saveUi();openSettings('midi')},
   copyMap(){const fx=fixedMap();const txt=Object.keys(fx).map(id=>`${labelOf(id)}\t${fx[id].t==='n'?'Nota':'CC'}\t${fx[id].num}\tcanal 16`).join('\n');navigator.clipboard.writeText(txt).then(()=>toast('Mapa copiado'),()=>toast('No se pudo copiar',false,true))},
@@ -1248,7 +1256,7 @@ document.addEventListener('click',e=>{
   if(!t||t.disabled)return;const f=H[t.dataset.act];if(f)f(t.dataset.x,t,e)});
 document.addEventListener('pointerdown',e=>{const p=e.target.closest('#parts [data-act=part]');if(!p)return;partHold={done:false,t:setTimeout(()=>{partHold.done=true;U.cur.part=+p.dataset.x;savePart(+p.dataset.x)},800)}});
 document.addEventListener('pointerup',()=>{if(partHold){clearTimeout(partHold.t);setTimeout(()=>partHold=null,0)}});
-const CH={midiCh:(v,x)=>setP(x+'.midiCh',+v),clickOut:v=>setP('clickOut',+v),quant:v=>setP('quant',+v),beats:v=>storeBeats(+v,curSong().den||4),clickVol:v=>setP('clickVol',+v),
+const CH={midiOutSel:async v=>{await call('setMidiOutput',v);openSettings('midi');if(v)setTimeout(sendAllFeedback,300)},midiCh:(v,x)=>setP(x+'.midiCh',+v),clickOut:v=>setP('clickOut',+v),quant:v=>setP('quant',+v),beats:v=>storeBeats(+v,curSong().den||4),clickVol:v=>setP('clickVol',+v),
   outPair:(v,x)=>setP(x+'.outPair',+v),dlyDiv:(v,x)=>setP(x+'.dlyDiv',+v),
   loopVol:(v,x)=>{E.loops[+x].vol=+v;call('setParam','loop'+x+'.vol',+v)},
   songName:(v,x)=>{U.songs[+x].name=v;renderSongs();saveUi()},partName:(v,x)=>{const [i,j]=x.split(':').map(Number);U.songs[i].parts[j].name=v;renderSongs();saveUi()},

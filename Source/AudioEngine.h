@@ -113,6 +113,9 @@ public:
     void setDroneNotes (const Array<int>& notes);
     void setMappedControls (const var& list);
     void sendMidiOut (const Array<var>& bytes);
+    void autoSelectMidiOutput();
+    var listMidiOutputs();
+    void setMidiOutputByName (const String& name);
     String loadLoop (int index, const File& file);
     void clearLoop (int index);
     void triggerLoop (int index);

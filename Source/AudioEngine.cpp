@@ -372,6 +372,36 @@ void AudioEngine::enableAllMidiInputs()
         deviceManager.removeMidiInputDeviceCallback (d.identifier, this);
         deviceManager.addMidiInputDeviceCallback (d.identifier, this);
     }
+    autoSelectMidiOutput();
+}
+
+// Si no hay salida MIDI elegida (o la elegida ya no existe), usa la de TouchOSC Bridge / loopMIDI / red,
+// para que TouchOSC reciba los cambios hechos en el PC sin configurar nada.
+void AudioEngine::autoSelectMidiOutput()
+{
+    const auto devs = MidiOutput::getAvailableDevices();
+    const auto cur = deviceManager.getDefaultMidiOutputIdentifier();
+    for (auto& d : devs) if (cur.isNotEmpty() && d.identifier == cur) return;
+    for (const char* key : { "touchosc", "loopmidi", "rtpmidi", "network" })
+        for (auto& d : devs)
+            if (d.name.containsIgnoreCase (key)) { deviceManager.setDefaultMidiOutputDevice (d.identifier); return; }
+}
+
+var AudioEngine::listMidiOutputs()
+{
+    Array<var> names;
+    for (auto& d : MidiOutput::getAvailableDevices()) names.add (d.name);
+    String cur; const auto id = deviceManager.getDefaultMidiOutputIdentifier();
+    for (auto& d : MidiOutput::getAvailableDevices()) if (d.identifier == id) cur = d.name;
+    auto* o = new DynamicObject(); o->setProperty ("outputs", names); o->setProperty ("current", cur);
+    return var (o);
+}
+
+void AudioEngine::setMidiOutputByName (const String& name)
+{
+    if (name.isEmpty()) { deviceManager.setDefaultMidiOutputDevice ({}); return; }
+    for (auto& d : MidiOutput::getAvailableDevices())
+        if (d.name == name) { deviceManager.setDefaultMidiOutputDevice (d.identifier); return; }
 }
 
 //==============================================================================

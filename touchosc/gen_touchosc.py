@@ -44,7 +44,7 @@ ON=lambda i:i; MUTE=lambda i:8+i; SOLO=lambda i:16+i; VOL=lambda i:20+i
 AMB=lambda k:24+k; PART=lambda i:56+i; LOOP=lambda i:40+i; SONG=lambda i:104+i
 SENDA=lambda i:80+i; SENDB=lambda i:88+i
 N=dict(padPrev=36,padNext=37,fade=38,stop=39,metro=48,click=49,loopsOn=50,songPrev=51,songNext=52,panic=53,
-       partPrev=54,partNext=55,tap=64,stopLoops=65,trUp=66,trDown=67,droneMute=68,fxAMute=69,fxBMute=70,masterMute=71,savePart=120)
+       partPrev=54,partNext=55,tap=64,stopLoops=65,trUp=66,trDown=67,droneMute=68,fxAMute=69,fxBMute=70,masterMute=71,savePart=120,syncAll=121)
 C=dict(droneVol=28,fxAVol=29,fxBVol=30,masterVol=31,droneA=96,droneB=97)
 LAYERS=[('Capa 1','blue'),('Capa 2','blue'),('Capa 3','purple'),('Capa 4','purple'),
         ('Capa 5','yellow'),('Capa 6','orange'),('Capa 7','red'),('Capa 8','gray')]
@@ -53,7 +53,8 @@ PARTS=['Parte 1','Parte 2','Parte 3','Parte 4','Parte 5','Parte 6','Parte 7','Pa
 TOP=50; G=6
 
 def header(title):
-    label(6,TOP+4,520,40,title,'green',22)
+    label(6,TOP+4,470,40,title,'green',22)
+    button(484,TOP,216,46,'gray','Sincronizar',N['syncAll'],size=16)
     button(708,TOP,100,46,'green','TAP',N['tap'],size=18,capcolor='green')
     button(816,TOP,202,46,'red','PÁNICO',N['panic'],size=22,capcolor='gray')
 

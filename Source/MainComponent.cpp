@@ -151,6 +151,8 @@ WebBrowserComponent::Options MainComponent::makeOptions()
         engine.setDroneNotes (notes); done (true);
     });
     fn ("setMapped",     [this] (const Args& a, Fn done) { if (a.size() >= 1) engine.setMappedControls (a[0]); done (true); });
+    fn ("midiOutputs",   [this] (const Args&, Fn done) { done (engine.listMidiOutputs()); });
+    fn ("setMidiOutput", [this] (const Args& a, Fn done) { engine.setMidiOutputByName (a.size() >= 1 ? a[0].toString() : String()); done (true); });
     fn ("midiOut",       [this] (const Args& a, Fn done) { if (a.size() >= 1) if (auto* arr = a[0].getArray()) engine.sendMidiOut (*arr); done (true); });
     fn ("loadLoop",      [this] (const Args& a, Fn done)
     {
