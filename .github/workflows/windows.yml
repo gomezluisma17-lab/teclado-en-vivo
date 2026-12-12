@@ -45,6 +45,16 @@ jobs:
           if (-not $h) { throw "No se encontró iasiodrv.h en el ASIO SDK" }
           $root = Split-Path (Split-Path $h.FullName -Parent) -Parent
           Write-Host "ASIO SDK en $root"
+          # El kit ASIO 2.3.4+ define ASIOInt32 como int32_t, pero JUCE pasa punteros a long.
+          # En Windows ambos son de 32 bits: se ajusta la definición para que JUCE compile igual.
+          Get-ChildItem $root -Recurse -Include *.h | ForEach-Object {
+            $c = Get-Content $_.FullName -Raw
+            if ($c -match 'typedef\s+[^;\n]*\bASIOInt32\b\s*;') {
+              Write-Host "Definición en $($_.Name): $($Matches[0])"
+              $n = [regex]::Replace($c, 'typedef\s+[^;\n]*\bASIOInt32\b\s*;', 'typedef long ASIOInt32;')
+              Set-Content -Path $_.FullName -Value $n -NoNewline
+            }
+          }
           echo "ASIO_DIR=$root" >> $env:GITHUB_ENV
 
       - name: Configurar (CMake)
