@@ -375,7 +375,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const PALETTE=['#9BE15D','#5CC8F0','#B49CFF','#F5A524','#FF8A6B','#4FD1B5','#F28FC5','#7AA2FF'];
 const ALL_LAYERS=['l0','l1','l2','l3','l4','l5','l6','l7'];
 const BUS_C='#8B93A3';
-const VERSION='3.2.2';
+const VERSION='3.3.0';
 
 /* ================= Puente con el motor nativo ================= */
 const NATIVE=!!(window.__JUCE__&&window.__JUCE__.backend);
@@ -554,6 +554,7 @@ function buildActions(){for(const k in ACTIONS)delete ACTIONS[k];
   AC('panic','Pánico',panic);AC('tap','Tap tempo',tap);
   AC('trUp','Transponer +1',()=>setTr(E.tr+1));AC('trDown','Transponer −1',()=>setTr(E.tr-1));
   AC('savePart','Guardar la parte actual',()=>savePart());
+  for(let i=0;i<16;i++)AC('song'+i,()=>{const it=items()[i];const s=it&&songById(it.song);return 'Canción '+(i+1)+(s?' ('+s.name+')':'')},()=>{if(i<items().length)selectSong(i)},()=>U.cur.item===i);
 }
 const actLabel=a=>typeof a.label==='function'?a.label():a.label;
 function trig(id){const a=ACTIONS[id];if(!a)return;a.run();refreshButtons();feedback(id)}
@@ -566,17 +567,24 @@ function fixedMap(){const m={};const cc=(id,n)=>m[id]={t:'c',ch:FIXED_CH,num:n},
   ES.forEach((_,i)=>nt('amb'+i,24+i));nt('padSetPrev',36);nt('padSetNext',37);nt('ambFade',38);nt('ambStop',39);
   for(let i=0;i<8;i++){nt('loop'+i,40+i);nt('part'+i,56+i)}
   nt('metro',48);nt('clickOn',49);nt('loopsOn',50);nt('songPrev',51);nt('songNext',52);nt('panic',53);nt('partPrev',54);nt('partNext',55);nt('tap',64);nt('stopLoops',65);nt('trUp',66);nt('trDown',67);
+  nt('drone.muteT',68);nt('fxA.muteT',69);nt('fxB.muteT',70);nt('master.muteT',71);
+  ALL_LAYERS.forEach((id,i)=>{cc(id+'.sendA',80+i);cc(id+'.sendB',88+i)});cc('drone.sendA',96);cc('drone.sendB',97);
+  for(let i=0;i<16;i++)nt('song'+i,104+i);nt('savePart',120);
   let kc=40,kn=72;U.panel.items.forEach(it=>{if(it.type==='knob'||it.type==='fader'){if(kc<=71)cc('pc'+it.id,kc++)}else if(kn<=103)nt('pc'+it.id,kn++)});
   return m}
 let FIXED={};
 function allMaps(){return Object.assign({},U.fixedMap?FIXED:{},U.maps)}
 function sendMapped(){FIXED=fixedMap();call('setMapped',Object.values(allMaps()))}
 function sendRaw(m,val){if(!m)return;const st=(m.t==='n'?0x90:0xB0)|((m.ch-1)&15);call('midiOut',[st,m.num,clamp(Math.round(val),0,127)])}
-function feedback(id){if(!U.feedback||!E)return;const maps=allMaps();
-  const out=t=>{const m=maps[t];if(!m)return;const a=ACTIONS[t];if(a){sendRaw(m,a.lit?(a.lit()?127:0):127);return}sendRaw(m,getN(t)*127)};
-  out(id);U.panel.items.forEach(it=>{if(it.t===id||resolve(it.t)===id)out('pc'+it.id)});
-  if(id.includes('.')&&!ACTIONS[id]){const sid=id.slice(0,id.indexOf('.'));Object.keys(maps).forEach(k=>{if(k.startsWith(sid+'.')&&ACTIONS[k])out(k)})}}
-function sendAllFeedback(){if(!U.feedback)return;Object.keys(allMaps()).forEach(feedback)}
+/* Devuelve a TouchOSC solo lo que cambió: estados de botones (127/0) y posiciones de faders/perillas.
+   Las acciones sin estado (anterior, siguiente, pánico…) no se devuelven, para que los botones no queden encendidos. */
+const fbLast={};
+function fbValue(t){let a=ACTIONS[t];if(!a&&t.startsWith('pc')){const it=pcById(t);if(!it)return null;a=ACTIONS[it.t]}
+  if(a)return a.lit?(a.lit()?127:0):null;return Math.round(getN(t)*127)}
+function syncFeedback(force){if(!U.feedback||!E)return;const maps=allMaps();
+  for(const t in maps){const v=fbValue(t);if(v==null)continue;if(!force&&fbLast[t]===v)continue;fbLast[t]=v;sendRaw(maps[t],v)}}
+function feedback(){syncFeedback()}
+function sendAllFeedback(){syncFeedback(true)}
 
 /* ================= Valor normalizado de cualquier control ================= */
 const pcById=id=>U.panel.items.find(it=>'pc'+it.id===id);
@@ -824,7 +832,8 @@ const mdisp={};const loadHist=[];let perf={load:0,over:0,xruns:-1};
 function meterN(p){return p<=1e-5?0:clamp((20*Math.log10(p)+60)/66,0,1)}
 let openEds=[];function updVstBtn(list){const key=list.map(e=>e.id).join('|');if(key===openEds.map(e=>e.id).join('|'))return;openEds=list;const b=$('#vstBtn');if(!b)return;b.hidden=!list.length;
   if(list.length===1){const t=list[0].title;b.textContent='✕ Cerrar '+(t.includes(' — ')?t.split(' — ').pop():t)}else b.textContent='✕ Cerrar VST ('+list.length+')'}
-onNative('tick',d=>{if(!E)return;const m=d.meters||{};if(d.editors)updVstBtn(d.editors);
+let fbTick=0;
+onNative('tick',d=>{if(!E)return;if(++fbTick%3===0)syncFeedback();const m=d.meters||{};if(d.editors)updVstBtn(d.editors);
   $$('[data-m]').forEach(el=>{const id=el.dataset.m;const pk=m[id];if(!pk)return;const bars=el.querySelectorAll('b');if(!el.dataset.h){el.dataset.h=el.clientHeight;bars.forEach(b=>b.style.setProperty('--mh',el.dataset.h+'px'))}
     [0,1].forEach(i=>{const k=id+i;const n=meterN(pk[i]||0);const v=Math.max(n,(mdisp[k]||0)*.86);if(Math.abs(v-(mdisp[k]||0))>.004||v===0){bars[i].style.height=(v*100)+'%'}mdisp[k]=v})});
   if(m.gr)for(const k in m.gr){const e=$(`[data-gr="${k}"]`);if(e){const db=m.gr[k];e.querySelector('b').style.width=clamp(-db/24*100,0,100)+'%';const t=e.parentNode.querySelector('.grv');if(t)t.textContent=db<-.1?db.toFixed(1)+' dB':'0 dB'}}
@@ -1472,7 +1481,7 @@ function mergeUi(d){d=Object.assign({},d);
   pluginsCache=await call('listPlugins');
   if(NATIVE&&!pluginsCache.length)startScan(false);
   else if(LAYERS().every(id=>slotById(id).src==='none'))toast('Bienvenido. Empieza en Ajustes → Audio y luego toca el nombre de una capa para elegir su sonido.',false);
-  window.__tev={get E(){return E},get U(){return U},emit:(ev,d)=>Mock.emit(ev,d),setP,trig,onMidi,openSlot,openSettings,setCustom,undo,redo,monoLut};
+  window.__tev={get E(){return E},get U(){return U},emit:(ev,d)=>Mock.emit(ev,d),fbLast,syncFeedback,setP,trig,onMidi,openSlot,openSettings,setCustom,undo,redo,monoLut};
   const ST=NATIVE&&window.__JUCE__.initialisationData&&window.__JUCE__.initialisationData.selftest;
   if(ST&&(Array.isArray(ST)?ST[0]:ST)){const r={slots:E.slots.length,chain:E.slots[0].chain.length,faders:$$('.fd[data-t]').length,knobs:$$('.kn[data-t]').length,device:devInfo.type+' / '+devInfo.name,plugins:pluginsCache.length,setParam:await call('setParam','l0.vol',.7)};
     const add=await call('chainAdd','l7','eq','',-1);r.chainAdd=!!(add&&add.id);if(r.chainAdd){r.eqParam=await call('setParam','l7.n'+add.id+'.b2.g',3);await call('chainRemove','l7',add.id)}
