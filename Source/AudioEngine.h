@@ -168,6 +168,8 @@ private:
 public:
     PadPlayer pads { lock };
     std::atomic<bool> multicore { true };     // repartir las capas entre núcleos
+    std::atomic<bool> keepAwake { true };     // no dejar que la pantalla o el PC entren en reposo
+    void applyKeepAwake();
     std::atomic<float> loadPeak { 0.0f };     // carga máxima del ciclo de audio (1 = todo el tiempo disponible)
     std::atomic<int> overloads { 0 };         // ciclos que se pasaron del tiempo
     int numWorkers() const { return workers.numWorkers(); }   // pads atmosféricos desde archivos de audio (sin VST)

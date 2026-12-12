@@ -31,6 +31,7 @@ AudioEngine::AudioEngine()
 
 AudioEngine::~AudioEngine()
 {
+    keepAwake = false; applyKeepAwake();   // devolver a Windows el control del reposo
     deviceManager.removeAudioCallback (this);
     for (auto& d : MidiInput::getAvailableDevices()) deviceManager.removeMidiInputDeviceCallback (d.identifier, this);
     deviceManager.removeChangeListener (this);
@@ -263,7 +264,9 @@ void AudioEngine::initialise (ApplicationProperties& p)
             }
         if (o->hasProperty ("pads")) pads.fromVar (o->getProperty ("pads"));
         if (o->hasProperty ("multicore")) multicore = (bool) o->getProperty ("multicore");
+        if (o->hasProperty ("keepAwake")) keepAwake = (bool) o->getProperty ("keepAwake");
     }
+    applyKeepAwake();
     // Los pads atmosféricos ya no usan plugins: se libera el que hubiera de versiones anteriores
     if (auto* d = find ("drone"); d != nullptr && d->src != Slot::Src::none) clearSource ("drone");
     chainLoading = false;
@@ -319,6 +322,7 @@ void AudioEngine::saveState()
     o->setProperty ("loops", la);
     o->setProperty ("pads", pads.toVar (true));
     o->setProperty ("multicore", multicore.load());
+    o->setProperty ("keepAwake", keepAwake.load());
     settings->setValue ("engine", JSON::toString (var (o), true));
     props->saveIfNeeded();
 }
@@ -770,11 +774,27 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     }
 }
 
+#if JUCE_WINDOWS
+extern "C" __declspec(dllimport) unsigned long __stdcall SetThreadExecutionState (unsigned long esFlags);
+#endif
+
+// Mantiene la pantalla y el equipo despiertos mientras la app está abierta (si la opción está activa).
+void AudioEngine::applyKeepAwake()
+{
+   #if JUCE_WINDOWS
+    constexpr unsigned long ES_CONTINUOUS_ = 0x80000000ul, ES_SYSTEM_REQUIRED_ = 0x1ul, ES_DISPLAY_REQUIRED_ = 0x2ul;
+    SetThreadExecutionState (keepAwake.load() ? (ES_CONTINUOUS_ | ES_SYSTEM_REQUIRED_ | ES_DISPLAY_REQUIRED_) : ES_CONTINUOUS_);
+   #else
+    Desktop::setScreenSaverEnabled (! keepAwake.load());
+   #endif
+}
+
 //==============================================================================
 bool AudioEngine::setParam (const String& path, const var& v)
 {
     if (path == "tr")       { transpose = jlimit (-24, 24, (int) v); return true; }
     if (path == "multicore") { multicore = (bool) v; return true; }
+    if (path == "keepAwake") { keepAwake = (bool) v; applyKeepAwake(); return true; }
     if (path == "resetLoad") { overloads = 0; return true; }
     if (path == "padFade")  { pads.fadeSec = jlimit (0.2f, 12.0f, (float) (double) v); return true; }
     if (path == "bpm")      { bpm = jlimit (30.0f, 300.0f, (float) (double) v); return true; }
@@ -885,6 +905,7 @@ var AudioEngine::getState()
     o->setProperty ("loops", la);
     o->setProperty ("pads", pads.toVar (false));
     o->setProperty ("multicore", multicore.load());
+    o->setProperty ("keepAwake", keepAwake.load());
     o->setProperty ("cores", SystemStats::getNumCpus());
     return var (o);
 }

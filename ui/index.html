@@ -375,7 +375,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const PALETTE=['#9BE15D','#5CC8F0','#B49CFF','#F5A524','#FF8A6B','#4FD1B5','#F28FC5','#7AA2FF'];
 const ALL_LAYERS=['l0','l1','l2','l3','l4','l5','l6','l7'];
 const BUS_C='#8B93A3';
-const VERSION='3.3.1';
+const VERSION='3.3.2';
 
 /* ================= Puente con el motor nativo ================= */
 const NATIVE=!!(window.__JUCE__&&window.__JUCE__.backend);
@@ -415,7 +415,7 @@ const Mock={ls:{},held:new Set(),nid:100,listen(ev,fn){(this.ls[ev]=this.ls[ev]|
     Object.assign(slots[0],{src:'plugin',pluginName:'Kontakt 7',pluginId:'k7',hasEditor:true,hi:59});Object.assign(slots[1],{src:'plugin',pluginName:'Nexus',pluginId:'nx',hasEditor:true});
 slots[1].strip.vol=.62;
     const m=sl('master');m.strip.sendA=0;
-    this.st={multicore:true,cores:8,velInMin:1,velInMax:127,velOutMin:1,velOutMax:127,velFixed:0,velGamma:1,susInvert:false,tr:0,bpm:72,beats:4,quant:2,metro:false,clickVol:.7,clickOn:true,clickOut:-1,loopsVol:.8,loopsMute:false,slots,master:m,
+    this.st={multicore:true,keepAwake:true,cores:8,velInMin:1,velInMax:127,velOutMin:1,velOutMax:127,velFixed:0,velGamma:1,susInvert:false,tr:0,bpm:72,beats:4,quant:2,metro:false,clickVol:.7,clickOn:true,clickOut:-1,loopsVol:.8,loopsMute:false,slots,master:m,
       loops:Array.from({length:8},(_,i)=>({name:i<3?['Perc suave','Ambient','Swell'][i]:'',loop:true,vol:.8,playing:false})),
       pads:{active:1,key:-1,fade:3,sets:[['Cálido',1],['Shimmer',2],['Cuerdas',3]].map(([n,id])=>({id,name:n,files:NN.map((k,i)=>({name:id===3&&i===6?'':`${n} ${k}.mp3`,ok:!(id===3&&i===6)}))}))}};
     setInterval(()=>{const m={};[...ALL_LAYERS,'drone','fxA','fxB','master'].forEach(id=>{const on=this.held.size&&(id==='l0'||id==='l1'||id==='master'||id==='fxA');const v=on?.3+Math.random()*.3:0;m[id]=[v,v*.95]});
@@ -1059,6 +1059,7 @@ async function openSettings(tab){modalTab=tab||(modalKind==='settings'?modalTab:
      <div class="row" style="margin-top:12px"><button class="btn pri" data-act="audioSettings">Configurar audio (ASIO, buffer, entradas y salidas)</button></div>
      <p class="note">Elige el tipo <b>ASIO</b> y tu interfaz, un buffer de 128 o 256 muestras para tocar en vivo, y activa las entradas y salidas que vayas a usar.</p>
      <h4>Rendimiento</h4><div class="card"><div class="row" style="justify-content:space-between"><div><b>Procesar las capas en varios núcleos</b><p class="note" style="margin:2px 0 0">Reparte cada capa (y su cadena) entre los núcleos del procesador. Tu equipo tiene ${E.cores||'varios'} núcleos.</p></div>${toggleHtml(E.multicore!==false,'mcToggle','','Varios núcleos')}</div>
+       <div class="row" style="justify-content:space-between;margin-top:10px"><div><b>No dejar que la pantalla ni el PC entren en reposo</b><p class="note" style="margin:2px 0 0">Mientras Selah Keys esté abierto, Windows no apaga la pantalla ni suspende el equipo. Al cerrar la app todo vuelve a como lo tengas configurado.</p></div>${toggleHtml(E.keepAwake!==false,'kaToggle','','No entrar en reposo')}</div>
        <div class="row" style="margin-top:10px"><span class="lbl" style="text-transform:none;letter-spacing:0;font-size:12.5px">Carga del audio ahora:</span><b class="mono" id="loadSet">${Math.round(perf.load*100)}% · ${perf.over} ciclos pasados de tiempo</b><button class="btn sm" data-act="perfReset">Reiniciar contador</button></div>
        <ul class="note" style="margin:10px 0 0;padding-left:18px;line-height:1.6"><li>Con ASIO a 128 muestras cada ciclo dura unos 2,7 ms. Si la carga pasa de 85 % o el contador sube mientras tocas, prueba 256 muestras.</li>
        <li>En Windows usa el plan de energía <b>Alto rendimiento</b> y desactiva el ahorro de energía del USB.</li>
@@ -1223,6 +1224,7 @@ const H={
   async loopLoad(x){await loadLoop(+x);openSettings('loops')},
   loopMode(x){const L=E.loops[+x];L.loop=!L.loop;call('setParam','loop'+x+'.loop',L.loop);openSettings('loops')},
   async loopClear(x){await call('clearLoop',+x);E.loops[+x].name='';renderLoops();openSettings('loops')},
+  kaToggle(){const v=E.keepAwake===false;setP('keepAwake',v,{noUndo:true});openSettings('audio');toast(v?'La pantalla no entrará en reposo':'Reposo normal de Windows')},
   syncNow(){sendAllFeedback();toast('TouchOSC sincronizado')},
   toggleFb(){U.feedback=!U.feedback;saveUi();openSettings('midi');if(U.feedback)sendAllFeedback()},
   toggleFixed(){U.fixedMap=!U.fixedMap;sendMapped();saveUi();openSettings('midi')},
