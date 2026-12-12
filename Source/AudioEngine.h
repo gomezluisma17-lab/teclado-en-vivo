@@ -2,6 +2,7 @@
 #pragma once
 #include "Strip.h"
 #include "PadPlayer.h"
+#include "AudioWorkers.h"
 #include <set>
 
 namespace tev
@@ -101,6 +102,9 @@ public:
     static constexpr int maxChain = 12;
     void setInputSource (const String& slotId, int inL, int inR);
     void clearSource (const String& slotId);
+    // Presets de capa: toda la configuración de un canal (sonido con su ajuste, cadena, zona, curva…)
+    var exportSlot (const String& slotId);
+    String importSlot (const String& slotId, const var& preset, bool withZone);
     AudioPluginInstance* getPlugin (const String& key);   // "l0" = fuente, "l0:3" = bloque 3 de su cadena
     String getPluginName (const String& key);
     void uiNote (int note, int vel);
@@ -131,6 +135,10 @@ private:
 
     void renderSlot (Slot& s, const float* const* in, int numIn, int n);
     void runChain (Slot& s, AudioBuffer<float>& w, int n);
+    void processJob (Slot& s);
+    AudioWorkers workers;
+    Slot* jobs[16] = {};
+    const float* const* curIn = nullptr; int curNumIn = 0, curN = 0; bool curAnySolo = false;
     var velCurveVar (Slot& s, bool withLut);
     ChainNode* findNode (Slot& s, int nodeId);
     var chainToVar (Slot& s, bool withState);
@@ -155,7 +163,11 @@ private:
 
     SpinLock lock;
 public:
-    PadPlayer pads { lock };   // pads atmosféricos desde archivos de audio (sin VST)
+    PadPlayer pads { lock };
+    std::atomic<bool> multicore { true };     // repartir las capas entre núcleos
+    std::atomic<float> loadPeak { 0.0f };     // carga máxima del ciclo de audio (1 = todo el tiempo disponible)
+    std::atomic<int> overloads { 0 };         // ciclos que se pasaron del tiempo
+    int numWorkers() const { return workers.numWorkers(); }   // pads atmosféricos desde archivos de audio (sin VST)
 private:
     MidiMessageCollector collector;
     double sampleRate = 48000.0; int blockSize = 512;

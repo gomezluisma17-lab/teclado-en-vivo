@@ -136,6 +136,63 @@ WebBrowserComponent::Options MainComponent::makeOptions()
                                   done (err.isEmpty() ? f.getFileNameWithoutExtension() : String ("!") + err);
                               });
     });
+    // ---- Presets de capa (biblioteca en %APPDATA%/TecladoEnVivo/Presets de capa) ----
+    fn ("presetList",    [this] (const Args&, Fn done) { done (presetIndex (true)); });
+    fn ("presetSave",    [this] (const Args& a, Fn done)
+    {
+        if (a.size() < 3) { done (var()); return; }
+        const var p = engine.exportSlot (a[0].toString());
+        if (! p.isObject()) { done ("Capa desconocida"); return; }
+        const String name = a[1].toString().trim().substring (0, 60), cat = a[2].toString().trim().substring (0, 40);
+        if (auto* o = p.getDynamicObject()) { o->setProperty ("name", name); o->setProperty ("category", cat); o->setProperty ("app", "selah-keys"); }
+        const String base = File::createLegalFileName (name.isEmpty() ? String ("Preset") : name);
+        File f = presetDir().getChildFile (base + ".selahcapa");
+        for (int i = 2; f.existsAsFile() && ! (a.size() > 3 && (bool) a[3]); ++i) f = presetDir().getChildFile (base + " (" + String (i) + ").selahcapa");
+        if (! f.replaceWithText (JSON::toString (p, true))) { done ("No pude guardar el archivo del preset"); return; }
+        var idx = presetIndex (false); Array<var> keep;
+        if (auto* arr = idx.getArray()) for (auto& e : *arr) if (e["file"].toString() != f.getFileName()) keep.add (e);
+        auto* e = new DynamicObject(); e->setProperty ("file", f.getFileName()); e->setProperty ("name", name); e->setProperty ("category", cat);
+        e->setProperty ("plugin", p["pluginName"]); e->setProperty ("date", Time::getCurrentTime().toISO8601 (true));
+        StringArray ch; if (auto* c = p["chain"].getArray()) for (auto& n : *c) ch.add (n["kind"].toString() == "plugin" ? n["name"].toString() : n["kind"].toString().toUpperCase());
+        e->setProperty ("chain", ch.joinIntoString (" · "));
+        keep.add (var (e)); writePresetIndex (keep);
+        done (String());
+    });
+    fn ("presetLoad",    [this] (const Args& a, Fn done)
+    {
+        if (a.size() < 2) { done ("Faltan datos"); return; }
+        const File f = presetDir().getChildFile (File::createLegalFileName (a[1].toString()));
+        if (! f.existsAsFile()) { done ("No encuentro ese preset"); return; }
+        const var p = JSON::parse (f.loadFileAsString());
+        done (engine.importSlot (a[0].toString(), p, a.size() > 2 && (bool) a[2]));
+    });
+    fn ("presetDelete",  [this] (const Args& a, Fn done)
+    {
+        if (a.size() >= 1) presetDir().getChildFile (File::createLegalFileName (a[0].toString())).deleteFile();
+        done (presetIndex (true));
+    });
+    fn ("presetRename",  [this] (const Args& a, Fn done)
+    {
+        var idx = presetIndex (false); Array<var> arr;
+        if (auto* x = idx.getArray()) arr = *x;
+        for (auto& e : arr) if (a.size() >= 3 && e["file"].toString() == a[0].toString()) if (auto* o = e.getDynamicObject()) { o->setProperty ("name", a[1]); o->setProperty ("category", a[2]); }
+        writePresetIndex (arr); done (true);
+    });
+    fn ("presetFolder",  [this] (const Args&, Fn done) { presetDir().revealToUser(); done (true); });
+    fn ("presetImport",  [this] (const Args&, Fn done)
+    {
+        chooser = std::make_unique<FileChooser> ("Importar preset de capa", File(), "*.selahcapa");
+        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::canSelectMultipleItems,
+                              [this, done] (const FileChooser& fc)
+                              {
+                                  int n = 0;
+                                  for (auto& f : fc.getResults())
+                                      if (f.existsAsFile() && f.copyFileTo (presetDir().getChildFile (f.getFileName()))) ++n;
+                                  writePresetIndex (rebuildPresetIndex());
+                                  done (n);
+                              });
+    });
+
     // ---- Pads atmosféricos (sets de audio por tonalidad) ----
     fn ("padAddFolder",  [this] (const Args&, Fn done)
     {

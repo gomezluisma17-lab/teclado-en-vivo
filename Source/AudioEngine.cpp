@@ -262,6 +262,7 @@ void AudioEngine::initialise (ApplicationProperties& p)
                 if (lv["path"].toString().isNotEmpty() && f.existsAsFile()) loadLoop (i, f);
             }
         if (o->hasProperty ("pads")) pads.fromVar (o->getProperty ("pads"));
+        if (o->hasProperty ("multicore")) multicore = (bool) o->getProperty ("multicore");
     }
     // Los pads atmosféricos ya no usan plugins: se libera el que hubiera de versiones anteriores
     if (auto* d = find ("drone"); d != nullptr && d->src != Slot::Src::none) clearSource ("drone");
@@ -317,6 +318,7 @@ void AudioEngine::saveState()
     }
     o->setProperty ("loops", la);
     o->setProperty ("pads", pads.toVar (true));
+    o->setProperty ("multicore", multicore.load());
     settings->setValue ("engine", JSON::toString (var (o), true));
     props->saveIfNeeded();
 }
@@ -401,10 +403,12 @@ void AudioEngine::audioDeviceAboutToStart (AudioIODevice* d)
     for (auto& node : master.chain) node->prepare (sampleRate, blockSize);
     loopsDsp.prepare (sampleRate, blockSize);
     pads.prepare (sampleRate, blockSize);
+    workers.start (blockSize, sampleRate);
 }
 
 void AudioEngine::audioDeviceStopped()
 {
+    workers.stop();
     const SpinLock::ScopedLockType sl (lock);
     for (auto* s : slots)
     {
@@ -509,6 +513,23 @@ void AudioEngine::peak (Slot& s, int n)
     if (r > s.peakR.load()) s.peakR = r;
 }
 
+void AudioEngine::processJob (Slot& s)
+{
+    ScopedNoDenormals nd;   // también en los hilos de apoyo
+    const int n = curN;
+    if (s.kind == Slot::Kind::drone)
+    {
+        // Pads atmosféricos: audio de los sets (MP3/WAV), no un plugin
+        s.work.clear (0, 0, n); s.work.clear (1, 0, n);
+        pads.render (s.work, n);
+    }
+    else renderSlot (s, curIn, curNumIn, n);
+    s.dsp.pre (s.work, n, s.p);
+    runChain (s, s.work, n);
+    s.dsp.post (s.work, n, s.p, s.p.mute.load() || (curAnySolo && ! s.p.solo.load()));
+    peak (s, n);
+}
+
 void AudioEngine::mixInto (AudioBuffer<float>& dst, const AudioBuffer<float>& src, int n, float g)
 {
     dst.addFrom (0, 0, src, 0, 0, n, g); dst.addFrom (1, 0, src, 1, 0, n, g);
@@ -518,7 +539,20 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
                                                     int numSamples, const AudioIODeviceCallbackContext&)
 {
     ScopedNoDenormals nd;
+    const auto t0 = Time::getHighResolutionTicks();
     for (int c = 0; c < numOut; ++c) if (out[c] != nullptr) FloatVectorOperations::clear (out[c], numSamples);
+    struct LoadMeter
+    {
+        AudioEngine& e; int64 t0; int ns;
+        ~LoadMeter()
+        {
+            const double used = Time::highResolutionTicksToSeconds (Time::getHighResolutionTicks() - t0);
+            const double avail = ns / jmax (8000.0, e.sampleRate);
+            const float load = (float) (used / avail);
+            if (load > e.loadPeak.load()) e.loadPeak = load;
+            if (load > 0.98f) ++e.overloads;
+        }
+    } loadMeter { *this, t0, numSamples };
     const SpinLock::ScopedTryLockType tl (lock);
     if (! tl.isLocked() || blockSize <= 0) return;
 
@@ -581,24 +615,15 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         const float* inPtrs[64] = {};
         for (int c = 0; c < jmin (numIn, 64); ++c) inPtrs[c] = in[c] != nullptr ? in[c] + done : nullptr;
 
-        // Capas y drone
+        // Capas y pad atmosférico
         bool anySolo = false;
         for (auto* s : slots) if (s->kind != Slot::Kind::fx && s->p.solo.load()) anySolo = true;
+        int numJobs = 0;
         for (auto* s : slots)
         {
             if (s->kind == Slot::Kind::fx) continue;
             if (s->kind == Slot::Kind::layer) buildLayerMidi (*s, filtered);
-            else
-            {
-                s->midi.clear();
-                const SpinLock::ScopedTryLockType dl (droneLock);
-                if (dl.isLocked() && droneDirty)
-                {
-                    for (auto nn : droneSounding) if (! droneTarget.contains (nn)) s->midi.addEvent (MidiMessage::noteOff (1, nn), 0);
-                    for (auto nn : droneTarget) if (! droneSounding.contains (nn)) s->midi.addEvent (MidiMessage::noteOn (1, nn, (uint8) 90), 0);
-                    droneSounding.clearQuick(); droneSounding.addArray (droneTarget); droneDirty = false;
-                }
-            }
+            else s->midi.clear();
             if (doPanic)
             {
                 s->midi.addEvent (MidiMessage::controllerEvent (1, 64, 0), 0);
@@ -606,21 +631,18 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
                 s->midi.addEvent (MidiMessage::allSoundOff (1), 0);
                 std::fill (std::begin (s->noteMap), std::end (s->noteMap), -1);
             }
-            if (s->kind == Slot::Kind::drone)
-            {
-                // Pads atmosféricos: audio de los sets (MP3/WAV), no un plugin
-                s->work.clear (0, 0, n); s->work.clear (1, 0, n);
-                pads.render (s->work, n);
-            }
-            else
-            {
-                if (s->src == Slot::Src::none) continue;   // capa vacía: no gasta CPU
-                renderSlot (*s, inPtrs, jmin (numIn, 64), n);
-            }
-            s->dsp.pre (s->work, n, s->p);
-            runChain (*s, s->work, n);
-            s->dsp.post (s->work, n, s->p, s->p.mute.load() || (anySolo && ! s->p.solo.load()));
-            peak (*s, n);
+            if (s->kind == Slot::Kind::drone || s->src != Slot::Src::none) jobs[numJobs++] = s;   // capa vacía: no gasta CPU
+        }
+
+        // Cada capa se procesa en su propio núcleo (el plugin, su cadena y su canal)
+        curIn = inPtrs; curNumIn = jmin (numIn, 64); curN = n; curAnySolo = anySolo;
+        if (multicore.load() && numJobs > 1) workers.run (numJobs, [this] (int i) { processJob (*jobs[i]); });
+        else for (int i = 0; i < numJobs; ++i) processJob (*jobs[i]);
+
+        // Suma al master, salidas directas y envíos (en orden, en este hilo)
+        for (int i = 0; i < numJobs; ++i)
+        {
+            auto* s = jobs[i];
             const int op = s->outPair.load();
             if (op >= 0 && 2 * op + 1 < numOut)
             {
@@ -722,6 +744,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
 bool AudioEngine::setParam (const String& path, const var& v)
 {
     if (path == "tr")       { transpose = jlimit (-24, 24, (int) v); return true; }
+    if (path == "multicore") { multicore = (bool) v; return true; }
+    if (path == "resetLoad") { overloads = 0; return true; }
     if (path == "padFade")  { pads.fadeSec = jlimit (0.2f, 12.0f, (float) (double) v); return true; }
     if (path == "bpm")      { bpm = jlimit (30.0f, 300.0f, (float) (double) v); return true; }
     if (path == "beats")    { beatsPerBar = jlimit (1, 16, (int) v); return true; }
@@ -830,6 +854,8 @@ var AudioEngine::getState()
     for (auto* L : loops) { auto* lo = new DynamicObject(); lo->setProperty ("name", L->name); lo->setProperty ("loop", L->loop.load()); lo->setProperty ("vol", L->vol.load()); lo->setProperty ("playing", L->playing.load() || L->pendingStart.load()); la.add (var (lo)); }
     o->setProperty ("loops", la);
     o->setProperty ("pads", pads.toVar (false));
+    o->setProperty ("multicore", multicore.load());
+    o->setProperty ("cores", SystemStats::getNumCpus());
     return var (o);
 }
 
@@ -910,6 +936,51 @@ void AudioEngine::setInputSource (const String& slotId, int inL, int inR)
     { const SpinLock::ScopedLockType sl (lock); old = std::move (s->plugin); s->src = Slot::Src::input; s->pluginName = {}; s->pluginId = {}; s->inL = inL; s->inR = inR; s->pluginChannels = 2; }
     if (old != nullptr) old->releaseResources();
     if (! chainLoading) saveState();
+}
+
+var AudioEngine::exportSlot (const String& slotId)
+{
+    auto* s = find (slotId); if (s == nullptr) return {};
+    auto* o = new DynamicObject();
+    o->setProperty ("v", 1);
+    o->setProperty ("src", s->src == Slot::Src::plugin ? "plugin" : s->src == Slot::Src::input ? "input" : "none");
+    if (s->src == Slot::Src::plugin && s->plugin != nullptr)
+    {
+        o->setProperty ("pluginId", s->pluginId); o->setProperty ("pluginName", s->pluginName);
+        MemoryBlock mb; s->plugin->getStateInformation (mb); o->setProperty ("state", mb.toBase64Encoding());
+    }
+    o->setProperty ("inL", s->inL.load()); o->setProperty ("inR", s->inR.load());
+    o->setProperty ("chain", chainToVar (*s, true));
+    o->setProperty ("strip", s->p.toVar());
+    o->setProperty ("velCurve", velCurveVar (*s, true));
+    o->setProperty ("lo", s->lo.load()); o->setProperty ("hi", s->hi.load()); o->setProperty ("oct", s->oct.load()); o->setProperty ("semi", s->semi.load());
+    o->setProperty ("velLo", s->velLo.load()); o->setProperty ("velHi", s->velHi.load()); o->setProperty ("noSus", s->noSus.load()); o->setProperty ("midiCh", s->midiCh.load());
+    return var (o);
+}
+
+String AudioEngine::importSlot (const String& slotId, const var& p, bool withZone)
+{
+    auto* s = find (slotId); if (s == nullptr || ! p.isObject()) return "Preset no válido";
+    const bool wasLoading = chainLoading; chainLoading = true;
+    String err;
+    const String src = p["src"].toString();
+    if (src == "plugin")
+    {
+        MemoryBlock mb; mb.fromBase64Encoding (p["state"].toString());
+        err = loadPlugin (slotId, p["pluginId"].toString(), mb.getSize() > 0 ? &mb : nullptr);
+        if (err.isNotEmpty()) err = "No se pudo cargar " + p["pluginName"].toString() + ": " + err;
+    }
+    else if (src == "input") setInputSource (slotId, (int) p["inL"], (int) p["inR"]);
+    else clearSource (slotId);
+    if (p.hasProperty ("chain")) chainFromVar (*s, p["chain"]);
+    const float keepVol = s->p.vol.load();
+    s->p.fromVar (p["strip"]);
+    s->p.vol = keepVol;   // el volumen del canal lo decide la mezcla, no el preset
+    for (auto k : { "velLo", "velHi", "noSus", "midiCh", "velCurve" }) if (p.hasProperty (k)) setParam (slotId + "." + k, p[k]);
+    if (withZone) for (auto k : { "lo", "hi", "oct", "semi" }) if (p.hasProperty (k)) setParam (slotId + "." + k, p[k]);
+    chainLoading = wasLoading;
+    if (! chainLoading) saveState();
+    return err;
 }
 
 void AudioEngine::clearSource (const String& slotId)
@@ -1044,6 +1115,9 @@ var AudioEngine::getMeters()
     for (auto* s : slots) addGr (*s);
     addGr (master);
     o->setProperty ("gr", var (gr));
+    o->setProperty ("load", loadPeak.exchange (0.0f));
+    o->setProperty ("over", overloads.load());
+    if (auto* dev = deviceManager.getCurrentAudioDevice()) o->setProperty ("xruns", dev->getXRunCount());
     o->setProperty ("loops", loopsPeak.exchange (0.0f));
     o->setProperty ("beat", running.load() ? lastBeat.load() : -1);
     Array<var> lp; for (auto* L : loops) lp.add (L->playing.load() ? 2 : L->pendingStart.load() ? 1 : 0);
