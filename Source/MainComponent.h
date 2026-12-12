@@ -13,6 +13,7 @@ public:
     PluginWindow (AudioPluginInstance& p, const String& title, std::function<void()> onCloseIn);
     ~PluginWindow() override { clearContentComponent(); }
     void closeButtonPressed() override { if (onClose) onClose(); }
+    void keepOnScreen();
 private:
     std::function<void()> onClose;
 };

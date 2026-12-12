@@ -14,7 +14,30 @@ PluginWindow::PluginWindow (AudioPluginInstance& p, const String& title, std::fu
     setContentOwned (ed, true);
     setResizable (ed->isResizable(), false);
     centreWithSize (getWidth(), getHeight());
+    keepOnScreen();
     setVisible (true);
+}
+
+// Ubica la ventana dentro de la pantalla para que la barra de título (con el botón ✕)
+// siempre quede visible, aunque el plugin sea más grande que la pantalla.
+void PluginWindow::keepOnScreen()
+{
+    auto& displays = Desktop::getInstance().getDisplays();
+    const auto* d = displays.getDisplayForPoint (Desktop::getMousePosition());
+    if (d == nullptr) d = displays.getPrimaryDisplay();
+    if (d == nullptr) return;
+    int top = 32, left = 8, right = 8, bottom = 8;
+    if (auto* peer = getPeer())
+        if (auto fs = peer->getFrameSizeIfPresent()) { top = jmax (top, fs->getTop()); left = fs->getLeft(); right = fs->getRight(); bottom = fs->getBottom(); }
+    const auto area = d->userArea.withTrimmedTop (top).withTrimmedLeft (left).withTrimmedRight (right).withTrimmedBottom (bottom);
+    auto b = getBounds();
+    if (isResizable()) b.setSize (jmin (b.getWidth(), area.getWidth()), jmin (b.getHeight(), area.getHeight()));
+    b.setPosition (area.getCentreX() - b.getWidth() / 2, area.getCentreY() - b.getHeight() / 2);
+    if (b.getRight() > area.getRight())   b.setX (area.getRight() - b.getWidth());
+    if (b.getBottom() > area.getBottom()) b.setY (area.getBottom() - b.getHeight());
+    if (b.getX() < area.getX()) b.setX (area.getX());
+    if (b.getY() < area.getY()) b.setY (area.getY());   // la barra de título nunca queda por encima de la pantalla
+    setBounds (b);
 }
 
 //==============================================================================
@@ -52,6 +75,10 @@ void MainComponent::timerCallback()
     engine.pads.tick();
     auto* o = new DynamicObject();
     o->setProperty ("meters", engine.getMeters());
+    Array<var> eds;
+    for (auto& [id, w] : pluginWindows)
+        if (w != nullptr) { auto* e = new DynamicObject(); e->setProperty ("id", id); e->setProperty ("title", w->getName()); eds.add (var (e)); }
+    o->setProperty ("editors", eds);
     Array<var> midi; engine.popMidiForUi (midi);
     if (! midi.isEmpty()) o->setProperty ("midi", midi);
     browser->emitEventIfBrowserIsVisible ("tick", var (o));
@@ -111,6 +138,8 @@ WebBrowserComponent::Options MainComponent::makeOptions()
     fn ("setInput",      [this] (const Args& a, Fn done) { if (a.size() >= 3) engine.setInputSource (a[0].toString(), (int) a[1], (int) a[2]); done (true); });
     fn ("clearSource",   [this] (const Args& a, Fn done) { if (a.size() >= 1) engine.clearSource (a[0].toString()); done (true); });
     fn ("showEditor",    [this] (const Args& a, Fn done) { if (a.size() >= 1) showEditor (a[0].toString()); done (true); });
+    fn ("closeEditor",   [this] (const Args& a, Fn done) { if (a.size() >= 1) closeEditor (a[0].toString()); done (true); });
+    fn ("closeAllEditors", [this] (const Args&, Fn done) { closeAllPluginWindows(); done (true); });
     fn ("openAudioSettings", [this] (const Args&, Fn done) { showAudioSettings(); done (true); });
     fn ("openPluginScanner", [this] (const Args&, Fn done) { showPluginScanner(); done (true); });
     fn ("note",          [this] (const Args& a, Fn done) { if (a.size() >= 2) engine.uiNote ((int) a[0], (int) a[1]); done (true); });

@@ -44,6 +44,7 @@ button.stat:hover{border-color:var(--mu)}
 .tr{display:flex;align-items:center;gap:2px}
 .tr button{width:26px;height:36px;border:0;background:none;color:var(--tx2);font-size:16px;border-radius:6px}
 .tr button:hover{background:var(--pn2)}
+.vstc{border-color:var(--ac)!important;color:var(--ac)!important;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .panic{height:44px;padding:0 18px;border-radius:8px;border:0;background:#E5252A;color:#fff;font-weight:800;letter-spacing:.06em;box-shadow:0 0 0 1px #ff5a5f66,0 4px 16px #e5252a55}
 .panic:hover{background:#C91D22}
 .panic:active{transform:translateY(1px)}
@@ -320,6 +321,7 @@ body.contrast{--ln:#3A4255;--ln2:#556079;--mu:#B8C0CF;--tx2:#DDE2EA}
   <div class="stat"><span class="lbl">Tono</span><div class="tr"><button data-t="trDown" aria-label="Bajar medio tono">−</button><b class="mono" id="trV">0</b><button data-t="trUp" aria-label="Subir medio tono">+</button></div></div>
   <button class="stat aud" data-act="audioOpen"><span class="lbl">Audio</span><b class="mono" id="latV" style="font-size:12.5px">—</b></button>
   <button class="stat ok" data-act="audioOpen" id="loadBox"><span class="lbl">Carga</span><b class="mono" id="loadV" style="font-size:12.5px">0%</b></button>
+  <button class="tbtn vstc" data-act="vstClose" id="vstBtn" hidden>✕ Cerrar VST</button>
   <button class="tbtn" data-act="learn" id="learnBtn">Asignar MIDI</button>
   <button class="tbtn" data-act="custom" id="customBtn">Personalizar</button>
   <button class="tbtn" data-act="settings">Ajustes</button>
@@ -373,7 +375,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const PALETTE=['#9BE15D','#5CC8F0','#B49CFF','#F5A524','#FF8A6B','#4FD1B5','#F28FC5','#7AA2FF'];
 const ALL_LAYERS=['l0','l1','l2','l3','l4','l5','l6','l7'];
 const BUS_C='#8B93A3';
-const VERSION='3.2.1';
+const VERSION='3.2.2';
 
 /* ================= Puente con el motor nativo ================= */
 const NATIVE=!!(window.__JUCE__&&window.__JUCE__.backend);
@@ -820,7 +822,9 @@ function flash(id){$$(`[data-t="${id}"]`).forEach(e=>{e.style.filter='brightness
 /* ================= Medidores (30 por segundo) ================= */
 const mdisp={};const loadHist=[];let perf={load:0,over:0,xruns:-1};
 function meterN(p){return p<=1e-5?0:clamp((20*Math.log10(p)+60)/66,0,1)}
-onNative('tick',d=>{if(!E)return;const m=d.meters||{};
+let openEds=[];function updVstBtn(list){const key=list.map(e=>e.id).join('|');if(key===openEds.map(e=>e.id).join('|'))return;openEds=list;const b=$('#vstBtn');if(!b)return;b.hidden=!list.length;
+  if(list.length===1){const t=list[0].title;b.textContent='✕ Cerrar '+(t.includes(' — ')?t.split(' — ').pop():t)}else b.textContent='✕ Cerrar VST ('+list.length+')'}
+onNative('tick',d=>{if(!E)return;const m=d.meters||{};if(d.editors)updVstBtn(d.editors);
   $$('[data-m]').forEach(el=>{const id=el.dataset.m;const pk=m[id];if(!pk)return;const bars=el.querySelectorAll('b');if(!el.dataset.h){el.dataset.h=el.clientHeight;bars.forEach(b=>b.style.setProperty('--mh',el.dataset.h+'px'))}
     [0,1].forEach(i=>{const k=id+i;const n=meterN(pk[i]||0);const v=Math.max(n,(mdisp[k]||0)*.86);if(Math.abs(v-(mdisp[k]||0))>.004||v===0){bars[i].style.height=(v*100)+'%'}mdisp[k]=v})});
   if(m.gr)for(const k in m.gr){const e=$(`[data-gr="${k}"]`);if(e){const db=m.gr[k];e.querySelector('b').style.width=clamp(-db/24*100,0,100)+'%';const t=e.parentNode.querySelector('.grv');if(t)t.textContent=db<-.1?db.toFixed(1)+' dB':'0 dB'}}
@@ -1030,7 +1034,7 @@ function applyLayout(){const h=U.layout.hide||{};SECTIONS.forEach(([k])=>documen
 const SHORTCUTS=[['Esc','Pánico (o cerrar la ventana abierta)'],['Ctrl + Z','Deshacer'],['Ctrl + Y  ·  Ctrl + Shift + Z','Rehacer'],['Ctrl + S','Guardar la mezcla en la parte actual'],
   ['Espacio','Metrónomo encender/apagar'],['T','Tap tempo'],['← / →','Parte anterior / siguiente'],['↑ / ↓','Canción anterior / siguiente'],['1 … 8','Ir a la parte 1 a 8'],
   ['F1 … F8','Encender o apagar la capa 1 a 8'],['+ / −','Transponer medio tono arriba / abajo'],['D','Detener el pad atmosférico'],['L','Detener los loops'],
-  ['Ctrl + E','Modo personalizar'],['Ctrl + M','Asignar controles MIDI'],['Ctrl + ,','Ajustes'],['F11','Pantalla completa'],
+  ['Ctrl + Shift + W','Cerrar las ventanas de VST abiertas'],['Ctrl + E','Modo personalizar'],['Ctrl + M','Asignar controles MIDI'],['Ctrl + ,','Ajustes'],['F11','Pantalla completa'],
   ['Supr','(Personalizar) quitar el control seleccionado'],['Ctrl + D','(Personalizar) duplicar el control seleccionado'],['Flechas','(Sobre una perilla o fader) ajustar fino']];
 async function openSettings(tab){modalTab=tab||(modalKind==='settings'?modalTab:null)||'audio';const T=[['audio','Audio'],['toque','Sensibilidad'],['apariencia','Apariencia'],['canciones','Banco y setlists'],['loops','Loops y metrónomo'],['midi','MIDI y TouchOSC'],['atajos','Atajos de teclado'],['respaldo','Respaldo']];
   if(!T.some(t=>t[0]===modalTab))modalTab='audio';devInfo=await call('getDeviceInfo');let b='';
@@ -1141,6 +1145,7 @@ function addPc(type){uiChange('Agregar control',()=>{const P=U.panel;const d={kn
 /* ================= Eventos ================= */
 let partHold=null;
 const H={
+  vstClose(){call('closeAllEditors');updVstBtn([]);openEds=[];},
   close:closeModal,undo,redo,
   openSlot(x){openSlot(x)},slotTab(x){openSlot(modalArg,x)},
   openNode(x){const [s,n]=x.split(':');openSlot(s,'cadena',+n)},openChain(x){openSlot(x,'cadena')},
@@ -1259,6 +1264,7 @@ document.addEventListener('keydown',e=>{const tag=(e.target.tagName||'').toLower
   if(ctrl&&((k==='y'||k==='Y')||((k==='z'||k==='Z')&&e.shiftKey))){if(typing)return;e.preventDefault();redo();return}
   if(ctrl&&(k==='s'||k==='S')){e.preventDefault();savePart();return}
   if(ctrl&&(k==='e'||k==='E')){e.preventDefault();H.custom();return}
+  if(ctrl&&e.shiftKey&&(k==='w'||k==='W')){e.preventDefault();H.vstClose();return}
   if(ctrl&&(k==='m'||k==='M')){e.preventDefault();H.learn();return}
   if(ctrl&&k===','){e.preventDefault();if(modalKind==='settings')closeModal();else openSettings();return}
   if(ctrl&&(k==='d'||k==='D')&&custom&&selPc!=null){e.preventDefault();H.pcDup(selPc);return}
@@ -1292,13 +1298,13 @@ async function showDiag(d){d=d||await call('pluginDiagnostics');if(modalKind!=='
 
 /* ================= Ayuda al pasar el cursor ================= */
 const KEYS_OF={panic:'Esc',metro:'Espacio',tap:'T',partPrev:'←',partNext:'→',songPrev:'↑',songNext:'↓',trUp:'+',trDown:'−',ambStop:'D',stopLoops:'L',
-  'act:learn':'Ctrl+M','act:custom':'Ctrl+E','act:settings':'Ctrl+,'};
+  'act:learn':'Ctrl+M','act:vstClose':'Ctrl+Shift+W','act:custom':'Ctrl+E','act:settings':'Ctrl+,'};
 ALL_LAYERS.forEach((id,i)=>KEYS_OF[id+'.onT']='F'+(i+1));for(let i=0;i<8;i++)KEYS_OF['part'+i]=String(i+1);
 const TIP_T={panic:'Apaga todas las notas, el pad atmosférico y el pedal al instante.',tap:'Toca varias veces al ritmo de la canción para fijar el tempo.',
   trUp:'Sube todo el teclado medio tono (se guarda en la canción).',trDown:'Baja todo el teclado medio tono (se guarda en la canción).',
   ambFade:'Apaga el pad con la transición configurada.',ambStop:'Corta el pad casi al instante.',stopLoops:'Detiene todos los loops.',metro:'Enciende o apaga el metrónomo.',
   partPrev:'Carga la mezcla de la parte anterior.',partNext:'Carga la mezcla de la parte siguiente.',songPrev:'Pasa a la canción anterior del setlist.',songNext:'Pasa a la canción siguiente del setlist.'};
-const TIP_ACT={learn:['Asignar MIDI','Toca un control de la pantalla y luego muévelo en tu teclado MIDI para asignarlo.'],
+const TIP_ACT={vstClose:['Cerrar ventanas de VST','Cierra la ventana del plugin que está abierta. El sonido sigue cargado; la puedes volver a abrir desde la capa.'],learn:['Asignar MIDI','Toca un control de la pantalla y luego muévelo en tu teclado MIDI para asignarlo.'],
   custom:['Personalizar','Agrega, quita, mueve y cambia el tamaño de los controles del panel.'],
   settings:['Ajustes','Audio, sensibilidad, apariencia, canciones, loops, MIDI y atajos.'],
   tempoPanel:['Tempo y métrica','Escribe el tempo, elige la métrica y enciende el metrónomo.'],
@@ -1466,7 +1472,7 @@ function mergeUi(d){d=Object.assign({},d);
   pluginsCache=await call('listPlugins');
   if(NATIVE&&!pluginsCache.length)startScan(false);
   else if(LAYERS().every(id=>slotById(id).src==='none'))toast('Bienvenido. Empieza en Ajustes → Audio y luego toca el nombre de una capa para elegir su sonido.',false);
-  window.__tev={get E(){return E},get U(){return U},setP,trig,onMidi,openSlot,openSettings,setCustom,undo,redo,monoLut};
+  window.__tev={get E(){return E},get U(){return U},emit:(ev,d)=>Mock.emit(ev,d),setP,trig,onMidi,openSlot,openSettings,setCustom,undo,redo,monoLut};
   const ST=NATIVE&&window.__JUCE__.initialisationData&&window.__JUCE__.initialisationData.selftest;
   if(ST&&(Array.isArray(ST)?ST[0]:ST)){const r={slots:E.slots.length,chain:E.slots[0].chain.length,faders:$$('.fd[data-t]').length,knobs:$$('.kn[data-t]').length,device:devInfo.type+' / '+devInfo.name,plugins:pluginsCache.length,setParam:await call('setParam','l0.vol',.7)};
     const add=await call('chainAdd','l7','eq','',-1);r.chainAdd=!!(add&&add.id);if(r.chainAdd){r.eqParam=await call('setParam','l7.n'+add.id+'.b2.g',3);await call('chainRemove','l7',add.id)}
