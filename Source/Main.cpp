@@ -1,5 +1,6 @@
 // Selah Keys — punto de entrada
 #include "MainComponent.h"
+#include "Brand.h"
 
 namespace tev
 {
@@ -7,7 +8,7 @@ class MainWindow : public DocumentWindow
 {
 public:
     MainWindow (AudioEngine& e, ApplicationProperties& p)
-        : DocumentWindow ("Selah Keys", Colour (0xff0b0b0c), DocumentWindow::allButtons)
+        : DocumentWindow (TEV_APP_NAME, Colour ((juce::uint32) TEV_WINDOW_BG), DocumentWindow::allButtons)
     {
         setUsingNativeTitleBar (true);
         setContentOwned (new MainComponent (e, p), true);
@@ -23,18 +24,29 @@ public:
 class TecladoEnVivoApp : public JUCEApplication
 {
 public:
-    const String getApplicationName() override    { return "Selah Keys"; }
+    const String getApplicationName() override    { return TEV_APP_NAME; }
     const String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
     void initialise (const String&) override
     {
         PropertiesFile::Options o;
-        o.applicationName = "TecladoEnVivo";
-        o.folderName = "TecladoEnVivo";
+        o.applicationName = TEV_DATA_FOLDER;
+        o.folderName = TEV_DATA_FOLDER;
         o.filenameSuffix = ".settings";
         o.osxLibrarySubFolder = "Application Support";
         props.setStorageParameters (o);
+       #if TEV_SONUSKEY
+        // Primera vez: trae de Selah Keys la lista de plugins escaneados, sus carpetas y el dispositivo de audio
+        if (auto* mine = props.getUserSettings(); mine != nullptr && ! mine->containsKey ("pluginList"))
+        {
+            PropertiesFile::Options so = o; so.applicationName = "TecladoEnVivo"; so.folderName = "TecladoEnVivo";
+            PropertiesFile selah (so);
+            for (auto key : { "pluginList", "pluginFolders", "audioDevice" })
+                if (selah.containsKey (key)) mine->setValue (key, selah.getValue (key));
+            mine->saveIfNeeded();
+        }
+       #endif
         engine = std::make_unique<AudioEngine>();
         engine->initialise (props);
         window = std::make_unique<MainWindow> (*engine, props);

@@ -124,7 +124,7 @@ std::optional<WebBrowserComponent::Resource> MainComponent::getResource (const S
 
 WebBrowserComponent::Options MainComponent::makeOptions()
 {
-    const File userData = File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile ("TecladoEnVivo").getChildFile ("WebView2");
+    const File userData = File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile (TEV_DATA_FOLDER).getChildFile ("WebView2");
     auto opts = WebBrowserComponent::Options {}
         .withBackend (WebBrowserComponent::Options::Backend::webview2)
         .withWinWebView2Options (WebBrowserComponent::Options::WinWebView2 {}
@@ -374,7 +374,7 @@ void MainComponent::showAudioSettings()
 
 void MainComponent::showPluginScanner()
 {
-    const File dataDir = File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile ("TecladoEnVivo");
+    const File dataDir = File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile (TEV_DATA_FOLDER);
     dataDir.createDirectory();
     auto* list = new PluginListComponent (engine.formatManager, engine.knownPlugins, dataDir.getChildFile ("escaneo-en-curso.txt"),
                                           props.getUserSettings(), true);
@@ -438,7 +438,7 @@ void MainComponent::startPluginScan (bool retryIgnored)
     auto* vst3 = findVst3 (engine.formatManager);
     if (vst3 == nullptr) { browser->emitEventIfBrowserIsVisible ("scanDone", var ("Este programa se compiló sin soporte VST3")); return; }
     if (retryIgnored) engine.knownPlugins.clearBlacklistedFiles();
-    const File dataDir = File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile ("TecladoEnVivo");
+    const File dataDir = File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile (TEV_DATA_FOLDER);
     dataDir.createDirectory();
     scanTypesBefore = engine.knownPlugins.getNumTypes();
     scanner = std::make_unique<PluginDirectoryScanner> (engine.knownPlugins, *vst3, pluginSearchPath(), true,

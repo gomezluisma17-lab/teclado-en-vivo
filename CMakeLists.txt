@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(TecladoEnVivo VERSION 3.4.0 LANGUAGES C CXX)
+project(TecladoEnVivo VERSION 3.4.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,20 +23,42 @@ if(WIN32)
     set(TEV_WEBVIEW2 TRUE)
 endif()
 
+# Marca: "selah" (Selah Keys, para la iglesia) o "sonuskey" (Sonuskey, proyectos personales).
+# Misma app; cambian nombre, íconos, interfaz y carpeta de datos (los presets de capa se comparten).
+set(TEV_BRAND "selah" CACHE STRING "Marca a compilar: selah o sonuskey")
+if(TEV_BRAND STREQUAL "sonuskey")
+    set(TEV_PRODUCT "Sonuskey")
+    set(TEV_BUNDLE "org.luis.sonuskey")
+    set(TEV_VERSION "1.0.0")
+    set(TEV_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/sonuskey-512.png")
+    set(TEV_UI_DIR "ui/sonuskey")
+else()
+    set(TEV_PRODUCT "Selah Keys")
+    set(TEV_BUNDLE "org.esenciaband.selahkeys")
+    set(TEV_VERSION ${PROJECT_VERSION})
+    set(TEV_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon-512.png")
+    set(TEV_UI_DIR "ui")
+endif()
+message(STATUS "Marca: ${TEV_PRODUCT} ${TEV_VERSION}")
+
 juce_add_gui_app(TecladoEnVivo
-    PRODUCT_NAME "Selah Keys"
+    PRODUCT_NAME "${TEV_PRODUCT}"
     COMPANY_NAME "Luis"
-    BUNDLE_ID "org.esenciaband.selahkeys"
-    VERSION ${PROJECT_VERSION}
-    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon-512.png"
+    BUNDLE_ID "${TEV_BUNDLE}"
+    VERSION ${TEV_VERSION}
+    ICON_BIG "${TEV_ICON}"
     NEEDS_WEB_BROWSER TRUE
     NEEDS_WEBVIEW2 ${TEV_WEBVIEW2})
 
 juce_generate_juce_header(TecladoEnVivo)
 
 juce_add_binary_data(TevUi SOURCES
-    ui/index.html
-    ui/icon.svg)
+    ${TEV_UI_DIR}/index.html
+    ${TEV_UI_DIR}/icon.svg)
+
+if(TEV_BRAND STREQUAL "sonuskey")
+    target_compile_definitions(TecladoEnVivo PRIVATE TEV_SONUSKEY=1)
+endif()
 
 target_sources(TecladoEnVivo PRIVATE
     Source/Main.cpp

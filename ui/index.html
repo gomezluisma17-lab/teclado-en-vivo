@@ -412,7 +412,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const PALETTE=['#9BE15D','#5CC8F0','#B49CFF','#F5A524','#FF8A6B','#4FD1B5','#F28FC5','#7AA2FF'];
 const ALL_LAYERS=['l0','l1','l2','l3','l4','l5','l6','l7'];
 const BUS_C='#8B93A3';
-const VERSION='3.4.0';
+let VERSION='3.4.1',APP_NAME='Selah Keys';
 
 /* ================= Puente con el motor nativo ================= */
 const NATIVE=!!(window.__JUCE__&&window.__JUCE__.backend);
@@ -1152,11 +1152,11 @@ async function openSettings(tab){modalTab=tab||(modalKind==='settings'?modalTab:
      <div class="row" style="margin-top:12px"><button class="btn pri" data-act="audioSettings">Configurar audio (ASIO, buffer, entradas y salidas)</button></div>
      <p class="note">Elige el tipo <b>ASIO</b> y tu interfaz, un buffer de 128 o 256 muestras para tocar en vivo, y activa las entradas y salidas que vayas a usar.</p>
      <h4>Rendimiento</h4><div class="card"><div class="row" style="justify-content:space-between"><div><b>Procesar las capas en varios núcleos</b><p class="note" style="margin:2px 0 0">Reparte cada capa (y su cadena) entre los núcleos del procesador. Tu equipo tiene ${E.cores||'varios'} núcleos.</p></div>${toggleHtml(E.multicore!==false,'mcToggle','','Varios núcleos')}</div>
-       <div class="row" style="justify-content:space-between;margin-top:10px"><div><b>No dejar que la pantalla ni el PC entren en reposo</b><p class="note" style="margin:2px 0 0">Mientras Selah Keys esté abierto, Windows no apaga la pantalla ni suspende el equipo. Al cerrar la app todo vuelve a como lo tengas configurado.</p></div>${toggleHtml(E.keepAwake!==false,'kaToggle','','No entrar en reposo')}</div>
+       <div class="row" style="justify-content:space-between;margin-top:10px"><div><b>No dejar que la pantalla ni el PC entren en reposo</b><p class="note" style="margin:2px 0 0">Mientras ${APP_NAME} esté abierto, Windows no apaga la pantalla ni suspende el equipo. Al cerrar la app todo vuelve a como lo tengas configurado.</p></div>${toggleHtml(E.keepAwake!==false,'kaToggle','','No entrar en reposo')}</div>
        <div class="row" style="margin-top:10px"><span class="lbl" style="text-transform:none;letter-spacing:0;font-size:12.5px">Carga del audio ahora:</span><b class="mono" id="loadSet">${Math.round(perf.load*100)}% · ${perf.over} ciclos pasados de tiempo</b><button class="btn sm" data-act="perfReset">Reiniciar contador</button></div>
        <ul class="note" style="margin:10px 0 0;padding-left:18px;line-height:1.6"><li>Con ASIO a 128 muestras cada ciclo dura unos 2,7 ms. Si la carga pasa de 85 % o el contador sube mientras tocas, prueba 256 muestras.</li>
        <li>En Windows usa el plan de energía <b>Alto rendimiento</b> y desactiva el ahorro de energía del USB.</li>
-       <li>En Kontakt: Opciones → Engine → sube <b>Voice limit</b> (por ejemplo 128) si se apagan notas sin ruido, y deja <b>Multiprocessor support</b> en 1, porque Selah Keys ya reparte las capas entre núcleos.</li>
+       <li>En Kontakt: Opciones → Engine → sube <b>Voice limit</b> (por ejemplo 128) si se apagan notas sin ruido, y deja <b>Multiprocessor support</b> en 1, porque ${APP_NAME} ya reparte las capas entre núcleos.</li>
        <li>En Nexus baja la polifonía de los presets que no la necesiten, y evita reverbs pesadas repetidas en varias capas: usa el envío a FX A.</li></ul></div>
      <h4>Plugins VST3</h4><div class="row"><button class="btn pri" data-act="autoScan">Buscar plugins VST3</button><button class="btn" data-act="addFolder">Agregar carpeta de plugins</button><button class="btn" data-act="diag">Ver diagnóstico</button><button class="btn" data-act="scan">Escáner avanzado</button></div>${scanBox()}<div id="diagBox"></div>
      <h4>Salida del click</h4><div class="row"><select data-chg="clickOut"><option value="-1">Con el master</option>${(devInfo.outputs||[]).map(o=>`<option value="${o.pair}">${esc(o.name)}</option>`).join('')}</select><span class="note" style="margin:0">Mándalo a otra salida para tus audífonos.</span></div>`;
