@@ -1,6 +1,30 @@
 #include "MainComponent.h"
 #include "BinaryData.h"
 
+#if JUCE_WINDOWS
+// Estado de la batería sin incluir windows.h (misma estructura que SYSTEM_POWER_STATUS)
+struct TevPowerStatus { unsigned char acLine, batteryFlag, percent, saver; unsigned long lifeTime, fullLifeTime; };
+extern "C" __declspec(dllimport) int __stdcall GetSystemPowerStatus (TevPowerStatus*);
+#endif
+
+static var powerInfo()
+{
+    auto* o = new DynamicObject();
+   #if JUCE_WINDOWS
+    TevPowerStatus st {};
+    if (GetSystemPowerStatus (&st) && st.batteryFlag != 128 && st.batteryFlag != 255 && st.percent <= 100)
+    {
+        o->setProperty ("battery", true);
+        o->setProperty ("percent", (int) st.percent);
+        o->setProperty ("charging", st.acLine == 1);
+    }
+    else o->setProperty ("battery", false);
+   #else
+    o->setProperty ("battery", false);
+   #endif
+    return var (o);
+}
+
 namespace tev
 {
 //==============================================================================
@@ -317,6 +341,7 @@ WebBrowserComponent::Options MainComponent::makeOptions()
         st->setValue ("pluginFolders", extra.joinIntoString (";")); props.saveIfNeeded();
         done (true);
     });
+    fn ("power",         [] (const Args&, Fn done) { done (powerInfo()); });
     fn ("toggleFullScreen", [this] (const Args&, Fn done)
     {
         if (auto* w = findParentComponentOfClass<DocumentWindow>()) w->setFullScreen (! w->isFullScreen());

@@ -297,6 +297,10 @@ kbd{display:inline-block;min-width:22px;padding:2px 6px;border-radius:5px;border
 .th .nm small{font-size:11px;opacity:.7}
 .toggle{width:42px;height:24px;border-radius:12px;border:0;background:var(--ln2);position:relative;padding:0;flex:none}
 .toggle::after{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:var(--mu);transition:left .12s}
+.clockbox{display:flex;align-items:center;gap:12px;padding-left:12px;border-left:1px solid var(--ln);height:36px}
+.batt{display:flex;align-items:center;gap:6px;color:var(--tx)}.batt b{font-size:14px;font-weight:600}
+.batt.low{color:#FF6B6B}.batt.low #battFill{fill:#FF6B6B}
+.clock{font-size:24px;font-weight:600;letter-spacing:-.02em;white-space:nowrap}.clock small{font-size:12px;color:var(--mu);margin-left:4px;font-weight:500}
 .toggle.on{background:var(--ac)}
 .toggle.on::after{left:21px;background:var(--onac)}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:70;background:var(--pn2);border:1px solid var(--ln2);border-radius:10px;padding:10px 14px;display:flex;gap:12px;align-items:center;box-shadow:0 10px 30px rgba(0,0,0,.5);max-width:min(720px,calc(100vw - 30px))}
@@ -306,7 +310,8 @@ kbd{display:inline-block;min-width:22px;padding:2px 6px;border-radius:5px;border
 [data-t].mapped{box-shadow:0 0 0 1px color-mix(in srgb,#5CC8F0 50%,transparent)}
 .preview{position:fixed;right:10px;bottom:10px;z-index:40;background:var(--warn);color:#221a00;font-weight:700;border-radius:4px;padding:4px 8px;font-size:11px}
 
-@media (max-width:1280px){.main{--colL:178px;--colR:236px}.now .lbl{display:none}.stat.aud{display:none}.pads .info{width:168px}.pads .acts{width:98px}.dk{min-width:230px}.top{gap:8px}.tbtn{padding:0 9px}}
+@media (max-width:1440px){.stat.aud{display:none}.now .lbl{display:none}.clock{font-size:21px}.clock small{display:none}.clockbox{gap:8px;padding-left:10px}}
+@media (max-width:1280px){.main{--colL:178px;--colR:236px}.now .lbl{display:none}.stat.aud{display:none}.pads .info{width:168px}.pads .acts{width:98px}.dk{min-width:230px}.top{gap:8px}.tbtn{padding:0 9px}.clock{font-size:20px}.clock small{display:none}.clockbox{gap:8px;padding-left:8px}}
 @media (max-height:780px){.dk{grid-template-rows:38px 38px}.pads{padding:9px 12px}.center{gap:8px;padding:10px 12px}}
 body.contrast{--ln:#3A4255;--ln2:#556079;--mu:#B8C0CF;--tx2:#DDE2EA}
 </style>
@@ -325,6 +330,7 @@ body.contrast{--ln:#3A4255;--ln2:#556079;--mu:#B8C0CF;--tx2:#DDE2EA}
   <button class="tbtn" data-act="learn" id="learnBtn">Asignar MIDI</button>
   <button class="tbtn" data-act="custom" id="customBtn">Personalizar</button>
   <button class="tbtn" data-act="settings">Ajustes</button>
+  <div class="clockbox"><span class="batt" id="battBox" hidden><svg width="34" height="17" viewBox="0 0 44 22" aria-hidden="true"><rect x="1" y="1" width="38" height="20" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><rect x="40" y="7" width="3" height="8" rx="1" fill="currentColor"/><rect id="battFill" x="4" y="4" width="32" height="14" rx="2" fill="var(--ac)"/><path id="battBolt" d="M21 4 L15 12 H20 L17 18 L25 9 H20 Z" fill="var(--bg)" hidden/></svg><b class="mono" id="battV">—</b></span><b class="mono clock" id="clockV">--:--</b></div>
   <button class="panic" data-t="panic">PÁNICO</button>
 </header>
 <div class="main">
@@ -375,7 +381,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const PALETTE=['#9BE15D','#5CC8F0','#B49CFF','#F5A524','#FF8A6B','#4FD1B5','#F28FC5','#7AA2FF'];
 const ALL_LAYERS=['l0','l1','l2','l3','l4','l5','l6','l7'];
 const BUS_C='#8B93A3';
-const VERSION='3.3.2';
+const VERSION='3.3.3';
 
 /* ================= Puente con el motor nativo ================= */
 const NATIVE=!!(window.__JUCE__&&window.__JUCE__.backend);
@@ -422,6 +428,7 @@ slots[1].strip.vol=.62;
       m.load=this.held.size?.35+Math.random()*.1:.08+Math.random()*.04;m.over=0;m.xruns=0;m.beat=this.st.metro?Math.floor(performance.now()/(60000/this.st.bpm))%this.st.beats:-1;m.loopState=this.st.loops.map(l=>l.playing?2:0);m.gr={};this.emit('tick',{meters:m})},50)},
   call(name,p){const st=this.st;const S=id=>slotIn(st,id);switch(name){
     case'getState':return clone(st);
+    case'power':return{battery:true,percent:82,charging:true};
     case'getDeviceInfo':return{type:'Vista previa',name:'Sin motor de audio',sampleRate:48000,buffer:128,latencyMs:5.8,inputs:[{index:0,name:'Entrada 1'},{index:1,name:'Entrada 2'}],outputs:[{pair:0,name:'Salida 1 / Salida 2'},{pair:1,name:'Salida 3 / Salida 4'}],midiInputs:['Alesis V49'],midiOutput:''};
     case'listPlugins':return[{id:'k7',name:'Kontakt 7',vendor:'Native Instruments',instrument:true,format:'VST3'},{id:'nx',name:'Nexus',vendor:'reFX',instrument:true,format:'VST3'},{id:'vh',name:'ValhallaVintageVerb',vendor:'Valhalla DSP',instrument:false,format:'VST3'},{id:'pr',name:'Pro-Q 3',vendor:'FabFilter',instrument:false,format:'VST3'}];
     case'setParam':writeTo(st,p[0],p[1]);return true;
@@ -1500,6 +1507,17 @@ function mergeUi(d){d=Object.assign({},d);
     r.presets=Array.isArray(await call('presetList'));r.load=typeof (await call('getState')).multicore==='boolean';
     r.ok=r.presets&&r.load&&r.slots===11&&r.chain>=1&&r.faders>=5&&r.setParam===true&&r.chainAdd&&r.eqParam===true&&r.velCurve===true&&r.pads&&r.padFade===true;call('selfTest',(r.ok?'OK ':'FALLO ')+JSON.stringify(r))}
 })();
+/* Hora y batería en la barra superior (útil en pantalla completa, donde no se ve la barra de Windows) */
+function updClock(){const d=new Date();let h=d.getHours();const m=String(d.getMinutes()).padStart(2,'0');const ap=h<12?'a. m.':'p. m.';h=h%12||12;
+  const el=$('#clockV');if(el)el.innerHTML=h+':'+m+'<small>'+ap+'</small>'}
+async function updBattery(){let p=null;try{p=await call('power')}catch(e){}
+  const box=$('#battBox');if(!box)return;
+  if(!p||p.battery!==true){box.hidden=true;return}
+  box.hidden=false;const pc=Math.max(0,Math.min(100,p.percent|0));
+  $('#battV').textContent=pc+' %';$('#battFill').setAttribute('width',String(Math.max(2,Math.round(32*pc/100))));
+  $('#battBolt').toggleAttribute('hidden',!p.charging);box.classList.toggle('low',pc<=20&&!p.charging);
+  box.title=p.charging?'Cargando · '+pc+' %':'Batería · '+pc+' %'}
+updClock();setInterval(updClock,10000);updBattery();setInterval(updBattery,30000);
 }
 </script>
 </body>
