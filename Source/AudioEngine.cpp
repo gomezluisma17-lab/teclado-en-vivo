@@ -242,6 +242,18 @@ void AudioEngine::initialise (ApplicationProperties& p)
             {
                 auto* s = find (sv["id"].toString()); if (s == nullptr) continue;
                 s->p.fromVar (sv["strip"]);
+                if (sv.hasProperty ("activeVar")) s->activeVar = jlimit (0, 2, (int) sv["activeVar"]);
+                if (auto* va = sv["vars"].getArray())
+                    for (int k = 0; k < jmin (3, va->size()); ++k)
+                    {
+                        auto& vv = va->getReference (k); auto& v = s->vars[k];
+                        v.name = vv["name"].toString();
+                        if (k != s->activeVar && vv["pluginId"].toString().isNotEmpty())
+                        {
+                            v.pluginId = vv["pluginId"].toString(); v.pluginName = vv["pluginName"].toString();
+                            v.state.reset(); v.state.fromBase64Encoding (vv["state"].toString());
+                        }
+                    }
                 for (auto k : { "on", "lo", "hi", "oct", "semi", "outPair", "room", "dlyDiv", "dlyFb", "velLo", "velHi", "noSus", "midiCh", "velCurve" })
                     if (sv.hasProperty (k)) setParam (s->id + "." + k, sv[k]);
                 if (sv.hasProperty ("chain")) chainFromVar (*s, sv["chain"]);
@@ -303,6 +315,27 @@ void AudioEngine::saveState()
         so->setProperty ("inL", s->inL.load()); so->setProperty ("inR", s->inR.load()); so->setProperty ("outPair", s->outPair.load());
         so->setProperty ("on", s->on.load()); so->setProperty ("lo", s->lo.load()); so->setProperty ("hi", s->hi.load());
         so->setProperty ("oct", s->oct.load()); so->setProperty ("semi", s->semi.load());
+        if (s->kind == Slot::Kind::layer)
+        {
+            so->setProperty ("activeVar", s->activeVar);
+            Array<var> va;
+            for (int k = 0; k < 3; ++k)
+            {
+                auto& v = s->vars[k]; auto* vo = new DynamicObject();
+                vo->setProperty ("name", v.name);
+                if (k != s->activeVar && v.pluginId.isNotEmpty())
+                {
+                    vo->setProperty ("pluginId", v.pluginId); vo->setProperty ("pluginName", v.pluginName);
+                    MemoryBlock mb;
+                    if (v.inst != nullptr) v.inst->getStateInformation (mb);
+                    else if (s->tail != nullptr && s->tailVar == k) s->tail->getStateInformation (mb);
+                    else mb = v.state;
+                    vo->setProperty ("state", mb.toBase64Encoding());
+                }
+                va.add (var (vo));
+            }
+            so->setProperty ("vars", va);
+        }
         so->setProperty ("velLo", s->velLo.load()); so->setProperty ("velHi", s->velHi.load()); so->setProperty ("noSus", s->noSus.load()); so->setProperty ("midiCh", s->midiCh.load());
         so->setProperty ("room", s->roomSize.load()); so->setProperty ("dlyDiv", s->delay.division.load()); so->setProperty ("dlyFb", s->delay.feedback.load());
         so->setProperty ("strip", s->p.toVar());
@@ -419,6 +452,9 @@ void AudioEngine::prepareSlot (Slot& s)
         s.pluginChannels = jmax (2, s.plugin->getTotalNumInputChannels(), s.plugin->getTotalNumOutputChannels());
     }
     s.work.setSize (jmax (2, s.pluginChannels), blockSize, false, true, true);
+    if (s.tail != nullptr) { s.tail->setRateAndBufferSizeDetails (sampleRate, blockSize); s.tail->prepareToPlay (sampleRate, blockSize); }
+    s.tailWork.setSize (jmax (2, s.tailChannels), blockSize, false, true, true);
+    s.tailMidi.ensureSize (8192);
     for (auto& node : s.chain) node->prepare (sampleRate, blockSize);
     s.reverb.prepare ({ sampleRate, (uint32) blockSize, 2 }); s.reverb.reset();
     s.delay.prepare (sampleRate);
@@ -514,11 +550,31 @@ void AudioEngine::renderSlot (Slot& s, const float* const* in, int numIn, int n)
     if (s.kind != Slot::Kind::fx) for (int c = 0; c < w.getNumChannels(); ++c) w.clear (c, 0, n);
     else for (int c = 2; c < w.getNumChannels(); ++c) w.clear (c, 0, n);
 
+    // El sonido anterior (tras cambiar entre A/B/C) recibe todo menos notas nuevas, para que las sostenidas terminen bien
+    const bool hasTail = s.tail != nullptr && s.tailLeft.load() > 0;
+    if (hasTail)
+    {
+        s.tailMidi.clear();
+        for (const auto m : s.midi) { const auto msg = m.getMessage(); if (! msg.isNoteOn()) s.tailMidi.addEvent (msg, m.samplePosition); }
+    }
     if (s.src == Slot::Src::plugin && s.plugin != nullptr)
     {
         AudioBuffer<float> view (w.getArrayOfWritePointers(), jmin (w.getNumChannels(), s.pluginChannels), n);
         s.plugin->processBlock (view, s.midi);
         if (s.plugin->getTotalNumOutputChannels() == 1) w.copyFrom (1, 0, w, 0, 0, n);
+    }
+    if (hasTail && s.tailWork.getNumSamples() >= n)
+    {
+        auto& tw = s.tailWork;
+        for (int c = 0; c < tw.getNumChannels(); ++c) tw.clear (c, 0, n);
+        AudioBuffer<float> tv (tw.getArrayOfWritePointers(), jmin (tw.getNumChannels(), s.tailChannels), n);
+        s.tail->processBlock (tv, s.tailMidi);
+        if (s.tail->getTotalNumOutputChannels() == 1) tw.copyFrom (1, 0, tw, 0, 0, n);
+        const int left = s.tailLeft.load(), fadeLen = jmax (1, s.tailTotal / 3);   // se desvanece en el último tercio
+        const float g0 = jmin (1.0f, (float) left / (float) fadeLen), g1 = jmin (1.0f, (float) jmax (0, left - n) / (float) fadeLen);
+        w.addFromWithRamp (0, 0, tw.getReadPointer (0), n, g0, g1);
+        w.addFromWithRamp (1, 0, tw.getReadPointer (1), n, g0, g1);
+        s.tailLeft = jmax (0, left - n);
     }
     else if (s.src == Slot::Src::input && s.kind != Slot::Kind::fx)
     {
@@ -665,7 +721,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
                 s->midi.addEvent (MidiMessage::allSoundOff (1), 0);
                 std::fill (std::begin (s->noteMap), std::end (s->noteMap), -1);
             }
-            if (s->kind == Slot::Kind::drone || s->src != Slot::Src::none) jobs[numJobs++] = s;   // capa vacía: no gasta CPU
+            if (s->kind == Slot::Kind::drone || s->src != Slot::Src::none || s->tailLeft.load() > 0) jobs[numJobs++] = s;   // capa vacía: no gasta CPU
         }
 
         // Cada capa se procesa en su propio núcleo (el plugin, su cadena y su canal)
@@ -795,6 +851,7 @@ bool AudioEngine::setParam (const String& path, const var& v)
     if (path == "tr")       { transpose = jlimit (-24, 24, (int) v); return true; }
     if (path == "multicore") { multicore = (bool) v; return true; }
     if (path == "keepAwake") { keepAwake = (bool) v; applyKeepAwake(); return true; }
+    if (path.endsWith (".var")) { varSelect (path.upToFirstOccurrenceOf (".", false, false), (int) v); return true; }
     if (path == "resetLoad") { overloads = 0; return true; }
     if (path == "padFade")  { pads.fadeSec = jlimit (0.2f, 12.0f, (float) (double) v); return true; }
     if (path == "bpm")      { bpm = jlimit (30.0f, 300.0f, (float) (double) v); return true; }
@@ -887,6 +944,21 @@ var AudioEngine::getState()
         so->setProperty ("src", s.src == Slot::Src::plugin ? "plugin" : s.src == Slot::Src::input ? "input" : "none");
         so->setProperty ("pluginName", s.pluginName); so->setProperty ("pluginId", s.pluginId);
         so->setProperty ("hasEditor", s.plugin != nullptr && s.plugin->hasEditor());
+        if (s.kind == Slot::Kind::layer)
+        {
+            so->setProperty ("var", s.activeVar);
+            Array<var> va;
+            for (int k = 0; k < 3; ++k)
+            {
+                auto* vo = new DynamicObject(); auto& v = s.vars[k];
+                const bool active = k == s.activeVar;
+                vo->setProperty ("name", v.name); vo->setProperty ("plugin", active ? s.pluginName : v.pluginName);
+                vo->setProperty ("has", active ? s.src == Slot::Src::plugin : v.pluginId.isNotEmpty());
+                vo->setProperty ("loaded", active ? s.plugin != nullptr : (v.inst != nullptr || (s.tail != nullptr && s.tailVar == k)));
+                va.add (var (vo));
+            }
+            so->setProperty ("vars", va);
+        }
         so->setProperty ("inL", s.inL.load()); so->setProperty ("inR", s.inR.load()); so->setProperty ("outPair", s.outPair.load());
         so->setProperty ("on", s.on.load()); so->setProperty ("lo", s.lo.load()); so->setProperty ("hi", s.hi.load());
         so->setProperty ("oct", s.oct.load()); so->setProperty ("semi", s.semi.load());
@@ -974,6 +1046,11 @@ String AudioEngine::loadPlugin (const String& slotId, const String& identifier, 
         std::swap (s->work, newWork);
         std::fill (std::begin (s->noteMap), std::end (s->noteMap), -1);
     }
+    {
+        auto& v = s->vars[s->activeVar];
+        if (v.name.isEmpty() || (v.pluginId.isNotEmpty() && v.pluginId != identifier)) v.name = desc->name;
+        v.pluginId = identifier; v.pluginName = desc->name; v.state.reset(); v.inst.reset();
+    }
     if (old != nullptr) old->releaseResources();
     if (! chainLoading) saveState();
     return {};
@@ -985,8 +1062,203 @@ void AudioEngine::setInputSource (const String& slotId, int inL, int inR)
     if (onPluginRemoved) onPluginRemoved (slotId);
     std::unique_ptr<AudioPluginInstance> old;
     { const SpinLock::ScopedLockType sl (lock); old = std::move (s->plugin); s->src = Slot::Src::input; s->pluginName = {}; s->pluginId = {}; s->inL = inL; s->inR = inR; s->pluginChannels = 2; }
+    { auto& v = s->vars[s->activeVar]; v.pluginId = {}; v.pluginName = {}; v.name = {}; v.state.reset(); v.inst.reset(); }
     if (old != nullptr) old->releaseResources();
     if (! chainLoading) saveState();
+}
+
+
+//==============================================================================
+// Sonidos A/B/C por capa
+std::unique_ptr<AudioPluginInstance> AudioEngine::makeInstance (const String& identifier, const MemoryBlock* state, String& err, String* nameOut)
+{
+    auto desc = knownPlugins.getTypeForIdentifierString (identifier);
+    if (desc == nullptr) { err = "Ese plugin no está en la lista. Abre el escáner de plugins."; return {}; }
+    auto inst = formatManager.createPluginInstance (*desc, sampleRate, blockSize, err);
+    if (inst == nullptr) { if (err.isEmpty()) err = "No se pudo cargar el plugin"; return {}; }
+    if (state != nullptr && state->getSize() > 0) inst->setStateInformation (state->getData(), (int) state->getSize());
+    configureBuses (*inst, desc->isInstrument);
+    inst->setRateAndBufferSizeDetails (sampleRate, blockSize);
+    inst->prepareToPlay (sampleRate, blockSize);
+    if (nameOut != nullptr) *nameOut = desc->name;
+    return inst;
+}
+
+void AudioEngine::closeVarWindows (const String& slotId)
+{
+    if (! onPluginRemoved) return;
+    onPluginRemoved (slotId);
+    for (int k = 0; k < 3; ++k) onPluginRemoved (slotId + "@" + String (k));
+}
+
+String AudioEngine::varLoad (const String& slotId, int k, const String& identifier)
+{
+    auto* s = find (slotId); if (s == nullptr || s->kind != Slot::Kind::layer || k < 0 || k > 2) return "Capa desconocida";
+    if (k == s->activeVar) return loadPlugin (slotId, identifier, nullptr);
+    String err, nm;
+    auto inst = makeInstance (identifier, nullptr, err, &nm);
+    if (inst == nullptr) return err;
+    closeVarWindows (slotId);
+    auto& v = s->vars[k];
+    if (v.name.isEmpty() || v.pluginId != identifier) v.name = nm;
+    v.pluginId = identifier; v.pluginName = nm; v.state.reset();
+    v.inst = std::move (inst);
+    s->keepMask |= (1 << k);   // recién elegido: queda cargado para que puedas escoger el preset
+    return {};
+}
+
+String AudioEngine::varSelect (const String& slotId, int k)
+{
+    auto* s = find (slotId); if (s == nullptr || s->kind != Slot::Kind::layer || k < 0 || k > 2) return "Capa desconocida";
+    if (k == s->activeVar) return {};
+    auto& nv = s->vars[k];
+    const bool fromTail = s->tail != nullptr && s->tailVar == k;
+    std::unique_ptr<AudioPluginInstance> next;
+    if (nv.pluginId.isNotEmpty() && ! fromTail)
+    {
+        if (nv.inst != nullptr) next = std::move (nv.inst);
+        else
+        {
+            String err; next = makeInstance (nv.pluginId, nv.state.getSize() > 0 ? &nv.state : nullptr, err);
+            if (next == nullptr) return err;
+        }
+        next->setRateAndBufferSizeDetails (sampleRate, blockSize);
+        next->prepareToPlay (sampleRate, blockSize);
+    }
+    // Guardar el preset del sonido que sale
+    const int prev = s->activeVar;
+    {
+        auto& ov = s->vars[prev];
+        if (s->plugin != nullptr && s->src == Slot::Src::plugin)
+        {
+            ov.state.reset(); s->plugin->getStateInformation (ov.state);
+            if (ov.pluginId.isEmpty()) { ov.pluginId = s->pluginId; ov.pluginName = s->pluginName; if (ov.name.isEmpty()) ov.name = s->pluginName; }
+        }
+    }
+    const int nextCh = fromTail ? s->tailChannels
+                     : next != nullptr ? jmax (2, next->getTotalNumInputChannels(), next->getTotalNumOutputChannels()) : 2;
+    const int outCh = s->pluginChannels;
+    AudioBuffer<float> newWork (jmax (2, nextCh), blockSize); newWork.clear();
+    AudioBuffer<float> newTail (jmax (2, outCh), blockSize); newTail.clear();
+    s->tailMidi.ensureSize (8192);
+    const bool hadSound = s->src == Slot::Src::plugin && s->plugin != nullptr;
+
+    std::unique_ptr<AudioPluginInstance> leftover; int leftoverVar = -1;
+    {
+        const SpinLock::ScopedLockType sl (lock);
+        if (fromTail) next = std::move (s->tail);
+        else if (s->tail != nullptr) { leftover = std::move (s->tail); leftoverVar = s->tailVar; }
+        if (hadSound)
+        {
+            s->tail = std::move (s->plugin); s->tailVar = prev; s->tailChannels = outCh;
+            s->tailTotal = (int) (sampleRate * 4.0); s->tailLeft = s->tailTotal;
+            std::swap (s->tailWork, newTail);
+        }
+        else { s->plugin.reset(); s->tailLeft = 0; }
+        s->plugin = std::move (next);
+        s->src = s->plugin != nullptr ? Slot::Src::plugin : Slot::Src::none;
+        s->pluginId = nv.pluginId; s->pluginName = nv.pluginName; s->pluginChannels = jmax (2, nextCh);
+        std::swap (s->work, newWork);
+        s->activeVar = k;
+    }
+    if (leftover != nullptr)
+    {
+        leftover->reset();
+        auto& lv = s->vars[leftoverVar];
+        if (leftoverVar != s->activeVar && lv.pluginId.isNotEmpty() && lv.inst == nullptr) lv.inst = std::move (leftover);
+        else { closeVarWindows (slotId); leftover->releaseResources(); leftover.reset(); }
+    }
+    enforceKeep (*s);
+    return {};
+}
+
+void AudioEngine::varClear (const String& slotId, int k)
+{
+    auto* s = find (slotId); if (s == nullptr || s->kind != Slot::Kind::layer || k < 0 || k > 2) return;
+    if (k == s->activeVar) { clearSource (slotId); return; }
+    closeVarWindows (slotId);
+    auto& v = s->vars[k]; v.inst.reset(); v.pluginId = {}; v.pluginName = {}; v.name = {}; v.state.reset();
+}
+
+String AudioEngine::varCopy (const String& slotId, int from, int to)
+{
+    auto* s = find (slotId); if (s == nullptr || s->kind != Slot::Kind::layer || from == to || from < 0 || from > 2 || to < 0 || to > 2) return "Capa desconocida";
+    auto& f = s->vars[from];
+    MemoryBlock st; String id = f.pluginId, pname = f.pluginName;
+    if (from == s->activeVar) { if (s->plugin == nullptr || s->src != Slot::Src::plugin) return "Ese sonido está vacío"; s->plugin->getStateInformation (st); id = s->pluginId; pname = s->pluginName; }
+    else if (f.inst != nullptr) f.inst->getStateInformation (st);
+    else st = f.state;
+    if (id.isEmpty()) return "Ese sonido está vacío";
+    const String nm = (f.name.isNotEmpty() ? f.name : pname) + " (copia)";
+    if (to == s->activeVar)
+    {
+        const String e = loadPlugin (slotId, id, &st); if (e.isNotEmpty()) return e;
+        s->vars[to].name = nm; return {};
+    }
+    closeVarWindows (slotId);
+    auto& t = s->vars[to]; t.inst.reset(); t.pluginId = id; t.pluginName = pname; t.name = nm; t.state = st;
+    enforceKeep (*s);
+    return {};
+}
+
+void AudioEngine::varRename (const String& slotId, int k, const String& name)
+{
+    auto* s = find (slotId); if (s == nullptr || k < 0 || k > 2) return;
+    s->vars[k].name = name.substring (0, 60);
+}
+
+void AudioEngine::varKeep (const String& slotId, int mask)
+{
+    auto* s = find (slotId); if (s == nullptr || s->kind != Slot::Kind::layer) return;
+    s->keepMask = mask & 7;
+    enforceKeep (*s);
+}
+
+// Descarga los sonidos en espera que ya no se necesitan (guardando su preset). Los que faltan se cargan de a uno en tickVariants().
+void AudioEngine::enforceKeep (Slot& s)
+{
+    for (int k = 0; k < 3; ++k)
+    {
+        if (k == s.activeVar) continue;
+        auto& v = s.vars[k];
+        if (v.inst != nullptr && ! ((s.keepMask >> k) & 1))
+        {
+            closeVarWindows (s.id);
+            v.state.reset(); v.inst->getStateInformation (v.state);
+            v.inst->releaseResources(); v.inst.reset();
+        }
+    }
+}
+
+void AudioEngine::tickVariants()
+{
+    // 1) El sonido anterior ya terminó: vuelve a quedar en espera (o se descarga)
+    for (auto* s : slots)
+    {
+        if (s->kind != Slot::Kind::layer || s->tail == nullptr || s->tailLeft.load() > 0) continue;
+        std::unique_ptr<AudioPluginInstance> t; int tv;
+        { const SpinLock::ScopedLockType sl (lock); t = std::move (s->tail); tv = s->tailVar; s->tailVar = -1; }
+        if (t == nullptr) continue;
+        t->reset();
+        auto& v = s->vars[jlimit (0, 2, tv)];
+        if (tv >= 0 && tv != s->activeVar && v.pluginId.isNotEmpty() && v.inst == nullptr) v.inst = std::move (t);
+        else { closeVarWindows (s->id); t->releaseResources(); }
+        enforceKeep (*s);
+    }
+    // 2) Cargar en segundo plano un sonido que se va a necesitar (uno por vuelta para no trabar la interfaz)
+    for (auto* s : slots)
+    {
+        if (s->kind != Slot::Kind::layer) continue;
+        for (int k = 0; k < 3; ++k)
+        {
+            auto& v = s->vars[k];
+            if (k == s->activeVar || ! ((s->keepMask >> k) & 1) || v.pluginId.isEmpty() || v.inst != nullptr) continue;
+            if (s->tail != nullptr && s->tailVar == k) continue;
+            String err; v.inst = makeInstance (v.pluginId, v.state.getSize() > 0 ? &v.state : nullptr, err);
+            if (v.inst == nullptr) { DBG ("No se pudo precargar " << s->id << "@" << k << ": " << err); s->keepMask &= ~(1 << k); }
+            return;
+        }
+    }
 }
 
 var AudioEngine::exportSlot (const String& slotId)
@@ -1040,12 +1312,26 @@ void AudioEngine::clearSource (const String& slotId)
     if (onPluginRemoved) onPluginRemoved (slotId);
     std::unique_ptr<AudioPluginInstance> old;
     { const SpinLock::ScopedLockType sl (lock); old = std::move (s->plugin); s->src = Slot::Src::none; s->pluginName = {}; s->pluginId = {}; s->pluginChannels = 2; }
+    { auto& v = s->vars[s->activeVar]; v.pluginId = {}; v.pluginName = {}; v.name = {}; v.state.reset(); v.inst.reset(); }
     if (old != nullptr) old->releaseResources();
     if (! chainLoading) saveState();
 }
 
 AudioPluginInstance* AudioEngine::getPlugin (const String& key)
 {
+    if (key.containsChar ('@'))
+    {
+        auto* s = find (key.upToFirstOccurrenceOf ("@", false, false)); if (s == nullptr) return nullptr;
+        const int k = jlimit (0, 2, key.fromFirstOccurrenceOf ("@", false, false).getIntValue());
+        if (k == s->activeVar) return s->plugin.get();
+        auto& v = s->vars[k];
+        if (s->tail != nullptr && s->tailVar == k) return s->tail.get();
+        if (v.inst == nullptr && v.pluginId.isNotEmpty())
+        {
+            String err; v.inst = makeInstance (v.pluginId, v.state.getSize() > 0 ? &v.state : nullptr, err);
+        }
+        return v.inst.get();
+    }
     auto* s = find (key.upToFirstOccurrenceOf (":", false, false)); if (s == nullptr) return nullptr;
     if (! key.containsChar (':')) return s->plugin.get();
     auto* n = findNode (*s, key.fromFirstOccurrenceOf (":", false, false).getIntValue());
@@ -1053,6 +1339,13 @@ AudioPluginInstance* AudioEngine::getPlugin (const String& key)
 }
 String AudioEngine::getPluginName (const String& key)
 {
+    if (key.containsChar ('@'))
+    {
+        auto* s = find (key.upToFirstOccurrenceOf ("@", false, false)); if (s == nullptr) return {};
+        const int k = jlimit (0, 2, key.fromFirstOccurrenceOf ("@", false, false).getIntValue());
+        const String l = String::charToString ((juce_wchar) ('A' + k));
+        return l + " · " + (s->vars[k].name.isNotEmpty() ? s->vars[k].name : s->vars[k].pluginName);
+    }
     auto* s = find (key.upToFirstOccurrenceOf (":", false, false)); if (s == nullptr) return {};
     if (! key.containsChar (':')) return s->pluginName;
     auto* n = findNode (*s, key.fromFirstOccurrenceOf (":", false, false).getIntValue());

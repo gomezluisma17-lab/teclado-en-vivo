@@ -32,6 +32,15 @@ struct ChainNode
 };
 
 /** Una ranura de sonido: capa, pad ambiental (drone) o bus de efectos. */
+// Una de las tres opciones de sonido (A, B o C) de una capa: un VST con su preset guardado.
+// Solo la activa procesa audio; las demás quedan "en espera" (cargadas, sin CPU) o descargadas (solo el estado guardado).
+struct Variant
+{
+    String pluginId, pluginName, name;
+    MemoryBlock state;                               // preset guardado (cuando no está cargada o como respaldo)
+    std::unique_ptr<AudioPluginInstance> inst;       // instancia en espera (nunca la activa)
+};
+
 struct Slot
 {
     enum class Kind { layer, drone, fx };
@@ -59,6 +68,13 @@ struct Slot
     AudioBuffer<float> work; MidiBuffer midi;
     std::atomic<float> peakL { 0 }, peakR { 0 };
     int pluginChannels = 2;
+
+    // Sonidos A, B y C (solo capas). La activa vive en `plugin`.
+    Variant vars[3]; int activeVar = 0; int keepMask = 0;
+    // Sonido anterior que sigue sonando un momento al cambiar (las notas sostenidas terminan con él)
+    std::unique_ptr<AudioPluginInstance> tail; int tailVar = -1, tailChannels = 2;
+    std::atomic<int> tailLeft { 0 }; int tailTotal = 1;
+    AudioBuffer<float> tailWork; MidiBuffer tailMidi;
 
     // Respaldo nativo para los buses FX
     dsp::Reverb reverb; std::atomic<float> roomSize { 0.75f };
@@ -113,6 +129,15 @@ public:
     void setDroneNotes (const Array<int>& notes);
     void setMappedControls (const var& list);
     void sendMidiOut (const Array<var>& bytes);
+
+    // Sonidos A/B/C por capa
+    String varLoad (const String& slotId, int k, const String& identifier);
+    String varSelect (const String& slotId, int k);
+    void varClear (const String& slotId, int k);
+    String varCopy (const String& slotId, int from, int to);
+    void varRename (const String& slotId, int k, const String& name);
+    void varKeep (const String& slotId, int mask);
+    void tickVariants();
     void autoSelectMidiOutput();
     var listMidiOutputs();
     void setMidiOutputByName (const String& name);
@@ -170,6 +195,9 @@ public:
     std::atomic<bool> multicore { true };     // repartir las capas entre núcleos
     std::atomic<bool> keepAwake { true };     // no dejar que la pantalla o el PC entren en reposo
     void applyKeepAwake();
+    std::unique_ptr<AudioPluginInstance> makeInstance (const String& identifier, const MemoryBlock* state, String& err, String* nameOut = nullptr);
+    void enforceKeep (Slot& s);
+    void closeVarWindows (const String& slotId);
     std::atomic<float> loadPeak { 0.0f };     // carga máxima del ciclo de audio (1 = todo el tiempo disponible)
     std::atomic<int> overloads { 0 };         // ciclos que se pasaron del tiempo
     int numWorkers() const { return workers.numWorkers(); }   // pads atmosféricos desde archivos de audio (sin VST)

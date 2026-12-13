@@ -7,9 +7,9 @@ struct TevPowerStatus { unsigned char acLine, batteryFlag, percent, saver; unsig
 extern "C" __declspec(dllimport) int __stdcall GetSystemPowerStatus (TevPowerStatus*);
 #endif
 
-static var powerInfo()
+static juce::var powerInfo()
 {
-    auto* o = new DynamicObject();
+    auto* o = new juce::DynamicObject();
    #if JUCE_WINDOWS
     TevPowerStatus st {};
     if (GetSystemPowerStatus (&st) && st.batteryFlag != 128 && st.batteryFlag != 255 && st.percent <= 100)
@@ -22,7 +22,7 @@ static var powerInfo()
    #else
     o->setProperty ("battery", false);
    #endif
-    return var (o);
+    return juce::var (o);
 }
 
 namespace tev
@@ -97,6 +97,7 @@ void MainComponent::timerCallback()
 {
     if (scanner != nullptr) scanStep();
     engine.pads.tick();
+    engine.tickVariants();
     auto* o = new DynamicObject();
     o->setProperty ("meters", engine.getMeters());
     Array<var> eds;
@@ -341,6 +342,13 @@ WebBrowserComponent::Options MainComponent::makeOptions()
         st->setValue ("pluginFolders", extra.joinIntoString (";")); props.saveIfNeeded();
         done (true);
     });
+    // Sonidos A/B/C por capa
+    fn ("varLoad",   [this] (const Args& a, Fn done) { done (a.size() >= 3 ? var (engine.varLoad (a[0].toString(), (int) a[1], a[2].toString())) : var ("Faltan datos")); });
+    fn ("varSelect", [this] (const Args& a, Fn done) { done (a.size() >= 2 ? var (engine.varSelect (a[0].toString(), (int) a[1])) : var ("Faltan datos")); });
+    fn ("varClear",  [this] (const Args& a, Fn done) { if (a.size() >= 2) engine.varClear (a[0].toString(), (int) a[1]); done (true); });
+    fn ("varCopy",   [this] (const Args& a, Fn done) { done (a.size() >= 3 ? var (engine.varCopy (a[0].toString(), (int) a[1], (int) a[2])) : var ("Faltan datos")); });
+    fn ("varRename", [this] (const Args& a, Fn done) { if (a.size() >= 3) engine.varRename (a[0].toString(), (int) a[1], a[2].toString()); done (true); });
+    fn ("varKeep",   [this] (const Args& a, Fn done) { if (a.size() >= 2) engine.varKeep (a[0].toString(), (int) a[1]); done (true); });
     fn ("power",         [] (const Args&, Fn done) { done (powerInfo()); });
     fn ("toggleFullScreen", [this] (const Args&, Fn done)
     {
@@ -386,7 +394,7 @@ void MainComponent::showEditor (const String& slotId)
     if (auto it = pluginWindows.find (slotId); it != pluginWindows.end()) { it->second->toFront (true); return; }
     auto* plug = engine.getPlugin (slotId);
     if (plug == nullptr) return;
-    const String sid = slotId.upToFirstOccurrenceOf (":", false, false);
+    const String sid = slotId.upToFirstOccurrenceOf (":", false, false).upToFirstOccurrenceOf ("@", false, false);
     String title = engine.getPluginName (slotId);
     if (sid.startsWithChar ('l') && sid.length() == 2) title = "Capa " + String (sid.getTrailingIntValue() + 1) + " — " + title;
     if (sid == "drone") title = "Pad atmosférico — " + title;

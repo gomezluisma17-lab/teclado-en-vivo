@@ -130,6 +130,18 @@ mixstrip(x,'Delay','brown',None,N['fxBMute'],None,None,None,C['fxBVol']); x+=sw+
 mixstrip(x,'Master','orange',None,N['masterMute'],None,None,None,C['masterVol'])
 label(6,TOP+56+638,1012,22,'Reverb y Delay: perillas de envío de cada capa a FX A y FX B','gray',12)
 
+# ================= Página: Sonidos A/B/C =================
+page('Sonidos'); header('SELAH KEYS · SONIDOS A / B / C')
+VARCC=lambda i,k:(2+i*3 if i<6 else 98+(i-6)*3)+k
+y0=TOP+56; sw=(1012-7*G)//8
+for i,(n,c) in enumerate(LAYERS):
+    x=6+i*(sw+G)
+    label(x,y0,sw,30,n,c,15)
+    for k,L in enumerate('ABC'):
+        add('push',x,y0+36+k*196,sw,188,c,'btn',('c',VARCC(i,k)),local_off='true')
+        label(x,y0+36+k*196,sw,188,L,'gray',46)
+label(6,TOP+56+628,1012,30,'El botón encendido es el sonido que suena en cada capa · se guarda en cada parte','gray',13)
+
 # ================= Página 3: Pads y loops =================
 page('Pads'); header('SELAH KEYS · PADS Y LOOPS')
 y0=TOP+56
